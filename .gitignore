@@ -1,0 +1,36 @@
+# Build output
+build/
+*.o
+*.exe
+# QNX binaries go to qnx/<process>/build/ (never name-match the source folders)
+qnx/**/build/
+
+# Generated test data and sealed logs
+tests/data/
+tests/out/
+*.rcl
+
+# Secrets: device HMAC key, QNX licence files
+keys/
+*.key
+.qnx/
+*license*.txt
+*.lic
+
+# Local config (commit the *.example.cfg instead)
+sim/config.cfg
+.godot/
+
+# Rides recorded in the sim (F2)
+sim/recordings/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Editors / OS
+.vscode/settings.json
+.vscode/c_cpp_properties.json
+.DS_Store
+Thumbs.db

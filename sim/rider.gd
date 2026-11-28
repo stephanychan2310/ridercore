@@ -1,0 +1,607 @@
+extends Node3D
+## RiderCore rider simulator: one 64-byte packet (common/rider_proto.h) per 100 Hz physics tick.
+## RIDE: controllable bike / e-trike. CRASH: a RigidBody3D tumbled by Godot physics, with the
+## IMU measured from that body. COLLISION: upright stop in 0.08-0.25 s.
+## Target: env RIDERCORE_HOST, else config.cfg (git-ignored), else localhost. No IP on screen.
+
+const G := 9.81
+const MAGIC := 0x45444952            # bytes "RIDE" on the wire
+const PROTO_VER := 1
+const TAG_NORMAL := 0
+const TAG_POTHOLE := 1
+const TAG_HARD_BRAKE := 2
+const TAG_CRASH := 4
+const TAG_SPEED_HUMP := 5
+const TAG_ROUGH_ROAD := 6
+const TAG_FRONTAL := 7
+const TAG_NAMES := {0: "normal", 1: "pothole", 2: "hard brake", 4: "crash", 5: "speed hump",
+	6: "rough road", 7: "frontal collision"}
+const START_LAT := 14.5826           # public landmark (Rizal Park, Manila) - never a home address
+const START_LON := 120.9787
+const ROAD_LEN := 3000.0
+const ROAD_W := 12.0
+const ROUGH_START := 1200.0          # gravel / broken-asphalt stretch
+const ROUGH_END := 1600.0
+const WHEELBASE := 1.3
+const IMU_RANGE_G := 16.0            # real accelerometers saturate around +/-16 g
+const GYRO_RANGE_DPS := 2000.0       # ... and gyros around +/-2000 deg/s
+const MAX_SPEED := 25.0              # 90 km/h
+const ACCEL := 3.0
+const BRAKE := 8.8                   # ~0.9 g: hard braking
+const MAX_LEAN := 35.0
+const TRIKE_MAX_STEER := 0.35        # rad
+
+enum Mode { RIDE, CRASH, COLLISION }
+
+var host := "localhost"
+var port := 5005
+var using_config := false
+var udp := PacketPeerUDP.new()
+var seq := 0
+var tick := 0
+var sent := 0
+
+var mode := Mode.RIDE
+var trike := false
+var blind := false
+var pos := Vector3.ZERO
+var yaw := 0.0                       # rad, positive = turned left (counter-clockwise from above)
+var speed := 0.0
+var prev_speed := 0.0
+var lean := 0.0                      # deg, positive = leaning right
+var steer := 0.0                     # rad (e-trike only)
+var tag := TAG_NORMAL                # ground-truth label (evaluation only; zeroed in blind mode)
+var tag_until_tick := 0
+var lat := START_LAT
+var lon := START_LON
+var last_vehicle_pos := Vector3.ZERO
+var last_speed := 0.0
+var last_lean := 0.0
+
+var bumps: Array = []                # active bumps: [start_tick, ticks, amp_g, pitch_dps]
+var potholes: Array = []             # [distance_m, lateral_x]
+var humps: Array = []                # distance_m
+
+var collision_t := 0
+var collision_v0 := 0.0
+var collision_ticks := 15
+
+var bike: Node3D
+var rb: RigidBody3D
+var prev_vel := Vector3.ZERO
+var cam: Camera3D
+var cam_ready := false
+var hud: Label
+var barrier: Node3D
+
+var rec: FileAccess = null
+var rec_path := ""
+var rng := RandomNumberGenerator.new()
+
+
+func _ready() -> void:
+	Engine.physics_ticks_per_second = 100
+	rng.seed = 42                      # same road layout every run
+	_load_config()
+	var ip4 := IP.resolve_hostname(host, IP.TYPE_IPV4)   # Windows may resolve localhost to IPv6 first
+	udp.set_dest_address(ip4 if ip4 != "" else host, port)
+	_build_world()
+	_spawn_vehicle()
+	_build_hud()
+
+
+func _load_config() -> void:
+	# 1st choice: env vars from the launching terminal (never written to disk).
+	var env_host := OS.get_environment("RIDERCORE_HOST")
+	if env_host != "":
+		host = env_host
+		var env_port := OS.get_environment("RIDERCORE_PORT")
+		if env_port.is_valid_int():
+			port = int(env_port)
+		using_config = true
+		return
+	# 2nd choice: config.cfg (git-ignored). Otherwise: localhost.
+	var cfg := ConfigFile.new()
+	if cfg.load("res://config.cfg") == OK:
+		host = str(cfg.get_value("udp", "host", host))
+		port = int(cfg.get_value("udp", "port", port))
+		using_config = host != "" and not host.begins_with("<")
+	if not using_config:
+		host = "localhost"
+
+
+func _exit_tree() -> void:
+	if rec:
+		rec.close()
+
+
+func _mat(c: Color) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = c
+	m.roughness = 0.9
+	return m
+
+
+func _mesh(mesh: Mesh, c: Color, at: Vector3, parent: Node) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.material_override = _mat(c)
+	mi.position = at
+	parent.add_child(mi)
+	return mi
+
+
+func _build_world() -> void:
+	var env := Environment.new()
+	env.background_mode = Environment.BG_SKY
+	var sky := Sky.new()
+	sky.sky_material = ProceduralSkyMaterial.new()
+	env.sky = sky
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	var we := WorldEnvironment.new()
+	we.environment = env
+	add_child(we)
+
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-50, -30, 0)
+	sun.shadow_enabled = true
+	add_child(sun)
+
+	# Ground: a physics body (so a crashed vehicle can land on it) + grass.
+	var ground := StaticBody3D.new()
+	var gshape := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(600, 1, ROAD_LEN + 600)
+	gshape.shape = box
+	gshape.position = Vector3(0, -0.5, -ROAD_LEN / 2.0)
+	ground.add_child(gshape)
+	add_child(ground)
+	var grass := PlaneMesh.new()
+	grass.size = Vector2(600, ROAD_LEN + 600)
+	_mesh(grass, Color(0.30, 0.52, 0.25), Vector3(0, 0, -ROAD_LEN / 2.0), self)
+
+	# Road (along -Z, "north"), rough stretch, centre-line dashes.
+	var road := PlaneMesh.new()
+	road.size = Vector2(ROAD_W, ROAD_LEN)
+	_mesh(road, Color(0.22, 0.22, 0.24), Vector3(0, 0.01, -ROAD_LEN / 2.0), self)
+	var rough := PlaneMesh.new()
+	rough.size = Vector2(ROAD_W, ROUGH_END - ROUGH_START)
+	_mesh(rough, Color(0.42, 0.36, 0.28), Vector3(0, 0.015, -(ROUGH_START + ROUGH_END) / 2.0), self)
+	var dash := BoxMesh.new()
+	dash.size = Vector3(0.15, 0.01, 3.0)
+	var d := 5.0
+	while d < ROAD_LEN:
+		_mesh(dash, Color(0.95, 0.95, 0.9), Vector3(0, 0.02, -d), self)
+		d += 10.0
+
+	# Potholes every 40-90 m at a random spot across the road: steer around them, or don't.
+	var hole := CylinderMesh.new()
+	hole.top_radius = 0.45
+	hole.bottom_radius = 0.45
+	hole.height = 0.02
+	d = 60.0
+	while d < ROAD_LEN - 50.0:
+		var x := rng.randf_range(-4.5, 4.5)
+		potholes.append([d, x])
+		_mesh(hole, Color(0.08, 0.07, 0.06), Vector3(x, 0.025, -d), self)
+		d += rng.randf_range(40.0, 90.0)
+
+	# Speed humps across the full road every 250 m (not on the rough stretch).
+	var hump := BoxMesh.new()
+	hump.size = Vector3(ROAD_W, 0.08, 0.6)
+	d = 200.0
+	while d < ROAD_LEN - 50.0:
+		if d < ROUGH_START or d > ROUGH_END:
+			humps.append(d)
+			_mesh(hump, Color(0.95, 0.80, 0.10), Vector3(0, 0.04, -d), self)
+		d += 250.0
+
+
+func _make_vehicle_visual(is_trike: bool) -> Node3D:
+	var v := Node3D.new()
+	var wheel := CylinderMesh.new()
+	wheel.top_radius = 0.33
+	wheel.bottom_radius = 0.33
+	wheel.height = 0.12
+	if is_trike:
+		var cabin := BoxMesh.new()
+		cabin.size = Vector3(1.2, 1.3, 2.0)
+		_mesh(cabin, Color(0.15, 0.55, 0.85), Vector3(0, 1.0, 0.1), v)
+		var roof := BoxMesh.new()
+		roof.size = Vector3(1.3, 0.08, 2.2)
+		_mesh(roof, Color(0.9, 0.9, 0.9), Vector3(0, 1.7, 0.1), v)
+		for p in [Vector3(0, 0.33, -1.0), Vector3(-0.6, 0.33, 0.8), Vector3(0.6, 0.33, 0.8)]:
+			var w := _mesh(wheel, Color(0.05, 0.05, 0.05), p, v)
+			w.rotation_degrees = Vector3(0, 0, 90)
+	else:
+		var body := BoxMesh.new()
+		body.size = Vector3(0.35, 0.45, 1.5)
+		_mesh(body, Color(0.85, 0.15, 0.12), Vector3(0, 0.7, 0), v)
+		var tank := BoxMesh.new()
+		tank.size = Vector3(0.4, 0.25, 0.5)
+		_mesh(tank, Color(0.1, 0.1, 0.1), Vector3(0, 0.95, -0.2), v)
+		for z in [-0.65, 0.65]:
+			var w := _mesh(wheel, Color(0.05, 0.05, 0.05), Vector3(0, 0.33, z), v)
+			w.rotation_degrees = Vector3(0, 0, 90)
+		var rider := CapsuleMesh.new()
+		rider.radius = 0.22
+		rider.height = 1.0
+		_mesh(rider, Color(0.15, 0.25, 0.6), Vector3(0, 1.35, 0.15), v)
+		var helmet := SphereMesh.new()
+		helmet.radius = 0.17
+		helmet.height = 0.34
+		_mesh(helmet, Color(0.95, 0.95, 0.95), Vector3(0, 1.95, 0.05), v)
+	return v
+
+
+func _spawn_vehicle() -> void:
+	if rb:
+		rb.queue_free()
+		rb = null
+		bike = null
+	elif bike:
+		bike.queue_free()
+	if barrier:
+		barrier.queue_free()
+		barrier = null
+	bike = _make_vehicle_visual(trike)
+	add_child(bike)
+	pos = Vector3(0, 0, -5)
+	yaw = 0.0
+	speed = 0.0
+	prev_speed = 0.0
+	lean = 0.0
+	steer = 0.0
+	lat = START_LAT
+	lon = START_LON
+	last_vehicle_pos = pos
+	mode = Mode.RIDE
+	bumps.clear()
+	tag = TAG_NORMAL
+	tag_until_tick = 0
+	bike.position = pos
+	if cam == null:
+		cam = Camera3D.new()
+		cam.fov = 65
+		add_child(cam)
+	cam_ready = false
+
+
+func _build_hud() -> void:
+	var layer := CanvasLayer.new()
+	add_child(layer)
+	hud = Label.new()
+	hud.position = Vector2(16, 12)
+	hud.add_theme_font_size_override("font_size", 18)
+	hud.add_theme_color_override("font_color", Color.WHITE)
+	hud.add_theme_color_override("font_outline_color", Color.BLACK)
+	hud.add_theme_constant_override("outline_size", 6)
+	layer.add_child(hud)
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	var k := event as InputEventKey
+	if k == null or not k.pressed or k.echo:
+		return
+	match k.keycode:
+		KEY_C:
+			_start_crash()
+		KEY_X:
+			_start_collision()
+		KEY_T:
+			trike = not trike
+			_spawn_vehicle()
+		KEY_B:
+			blind = not blind
+		KEY_R:
+			_spawn_vehicle()
+		KEY_F2:
+			_toggle_recording()
+
+
+func _set_tag(t: int, ticks: int) -> void:
+	tag = t
+	tag_until_tick = tick + ticks
+
+
+func _physics_process(delta: float) -> void:
+	tick += 1
+	var imu: Array = []
+	match mode:
+		Mode.RIDE:
+			imu = _step_ride(delta)
+		Mode.COLLISION:
+			imu = _step_collision(delta)
+		Mode.CRASH:
+			imu = _step_crash(delta)
+	if mode == Mode.RIDE and tick >= tag_until_tick:
+		tag = TAG_NORMAL
+	_send(imu)
+
+
+func _add_bump(amp_g: float, dur_s: float, pitch_dps: float) -> void:
+	bumps.append([tick, maxi(3, int(dur_s * 100.0)), amp_g, pitch_dps])
+
+
+func _check_features(old_d: float, new_d: float) -> void:
+	# Front wheel, then rear wheel, crossing each pothole / hump exactly once.
+	for wi in 2:
+		var off: float = WHEELBASE / 2.0 if wi == 0 else -WHEELBASE / 2.0
+		var a := old_d + off
+		var b := new_d + off
+		for ph in potholes:
+			if a < ph[0] and ph[0] <= b and absf(pos.x - float(ph[1])) < 0.6:
+				_add_bump(clampf(1.0 + 0.3 * speed, 1.5, 7.0), 0.5 / maxf(speed, 1.0), 70.0)
+				speed = maxf(speed - 0.3, 0.0)
+				_set_tag(TAG_POTHOLE, 150)
+		for hd in humps:
+			if a < hd and hd <= b:
+				_add_bump(clampf(0.07 * speed * speed, 0.4, 7.0),
+						clampf(0.6 / maxf(speed, 1.0), 0.06, 0.25), 30.0)
+				_set_tag(TAG_SPEED_HUMP, 150)
+
+
+func _step_ride(dt: float) -> Array:
+	var throttle := Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP)
+	var braking := Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN)
+	var right := Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT)
+	var left := Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT)
+
+	prev_speed = speed
+	if braking:
+		speed -= BRAKE * dt
+	elif throttle:
+		speed += ACCEL * dt
+	else:
+		speed -= 0.4 * dt              # rolling resistance
+	speed = clampf(speed, 0.0, MAX_SPEED)
+	var decel_g := (prev_speed - speed) / dt / G
+	if braking and decel_g > 0.6:
+		_set_tag(TAG_HARD_BRAKE, 100)
+
+	var input_dir := (1.0 if right else 0.0) - (1.0 if left else 0.0)
+	var yaw_rate := 0.0                # rad/s, positive = turning left
+	var ay := 0.0
+	var gx := 0.0
+	var az := 1.0
+	if trike:
+		# No leaning: a steered three-wheeler feels the turn as sideways acceleration.
+		steer = lerpf(steer, input_dir * TRIKE_MAX_STEER, minf(1.0, 4.0 * dt))
+		yaw_rate = -speed * tan(steer) / WHEELBASE
+		ay = speed * yaw_rate / G
+		lean = 0.0
+	else:
+		# Leaning bike: coordinated turn, load stays along the bike's own up axis.
+		var old_lean := lean
+		var target := input_dir * MAX_LEAN if speed > 2.0 else 0.0
+		lean = lerpf(lean, target, minf(1.0, 3.0 * dt))
+		if speed > 0.5:
+			yaw_rate = -G * tan(deg_to_rad(lean)) / maxf(speed, 1.0)
+		gx = (lean - old_lean) / dt
+		az = 1.0 / cos(deg_to_rad(lean))
+	yaw += yaw_rate * dt
+
+	var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
+	var old_d := -pos.z
+	pos += fwd * speed * dt
+	pos.x = clampf(pos.x, -ROAD_W / 2.0 - 20.0, ROAD_W / 2.0 + 20.0)
+	var new_d := -pos.z
+	_check_features(old_d, new_d)
+
+	# Active bumps: a half-sine jolt up, then a smaller rebound.
+	var bump_az := 0.0
+	var bump_gy := 0.0
+	var keep: Array = []
+	for bm in bumps:
+		var k: int = tick - int(bm[0])
+		var n: int = bm[1]
+		if k < n:
+			var s := sin(PI * (k + 0.5) / n)
+			bump_az += float(bm[2]) * s
+			bump_gy += float(bm[3]) * s
+			keep.append(bm)
+		elif k < 2 * n:
+			var s2 := sin(PI * (k - n + 0.5) / n)
+			bump_az -= 0.4 * float(bm[2]) * s2
+			bump_gy -= 0.5 * float(bm[3]) * s2
+			keep.append(bm)
+	bumps = keep
+
+	# Rough stretch: constant shaking plus frequent sharp jolts.
+	if new_d >= ROUGH_START and new_d <= ROUGH_END and speed > 0.5:
+		bump_az += randfn(0.0, 0.3)
+		if rng.randf() < 0.02:
+			_add_bump(rng.randf_range(1.0, 4.5), 0.04, 50.0)
+		_set_tag(TAG_ROUGH_ROAD, 50)
+	if speed > 0.5:
+		bump_az += randfn(0.0, 0.02 + 0.004 * speed)   # ordinary road vibration
+
+	bike.position = pos
+	bike.rotation = Vector3(0, yaw, -deg_to_rad(lean))
+
+	var ax := (speed - prev_speed) / dt / G
+	return [ax, ay, az + bump_az, gx, bump_gy - 15.0 * maxf(decel_g, 0.0), rad_to_deg(yaw_rate), speed, lean]
+
+
+func _start_crash() -> void:
+	if mode != Mode.RIDE or speed < 2.0:
+		return
+	var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
+	var right := Vector3(cos(yaw), 0, -sin(yaw))
+	rb = RigidBody3D.new()
+	rb.mass = 220.0
+	rb.center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
+	rb.center_of_mass = Vector3(0, 0.6, 0)
+	var pm := PhysicsMaterial.new()
+	pm.friction = 0.7
+	pm.bounce = 0.15
+	rb.physics_material_override = pm
+	var cs := CollisionShape3D.new()
+	var shape := BoxShape3D.new()
+	shape.size = Vector3(1.4, 1.6, 2.2) if trike else Vector3(0.5, 1.2, 1.8)
+	cs.shape = shape
+	cs.position = Vector3(0, shape.size.y / 2.0 + 0.02, 0)
+	rb.add_child(cs)
+	add_child(rb)
+	rb.global_transform = bike.global_transform
+	bike.reparent(rb, true)
+
+	# Impact: lose 40% of the speed in one tick, get thrown sideways and rolled over.
+	var side := right * (1.0 if rng.randf() < 0.5 else -1.0)
+	prev_vel = fwd * speed             # velocity just before impact -> first IMU sample spikes
+	rb.linear_velocity = fwd * speed * 0.6 + side * rng.randf_range(1.5, 3.0) + Vector3.UP
+	rb.angular_velocity = fwd * rng.randf_range(4.0, 7.0) * (1.0 if side.dot(right) > 0.0 else -1.0) \
+			+ Vector3.UP * rng.randf_range(-2.0, 2.0)
+	mode = Mode.CRASH
+	_set_tag(TAG_CRASH, 1000000)
+
+
+func _step_crash(dt: float) -> Array:
+	# What a body-mounted IMU would measure on the tumbling rigid body.
+	var vel := rb.linear_velocity
+	var acc := (vel - prev_vel) / dt
+	prev_vel = vel
+	var specific := acc + Vector3(0, G, 0)          # accelerometers feel gravity as +1 g up
+	var inv := rb.global_transform.basis.inverse()
+	var a_local: Vector3 = (inv * specific) / G
+	var w_local: Vector3 = inv * rb.angular_velocity
+	var up := rb.global_transform.basis.y.normalized()
+	var lean_deg := rad_to_deg(acos(clampf(up.dot(Vector3.UP), -1.0, 1.0)))
+	var spd := Vector2(vel.x, vel.z).length()
+	# Godot body axes: forward = -Z, left = -X, up = +Y  ->  RiderCore X fwd, Y left, Z up.
+	return [-a_local.z, -a_local.x, a_local.y,
+			rad_to_deg(-w_local.z), rad_to_deg(-w_local.x), rad_to_deg(w_local.y),
+			spd, lean_deg]
+
+
+func _start_collision() -> void:
+	if mode != Mode.RIDE or speed < 2.0:
+		return
+	mode = Mode.COLLISION
+	collision_t = 0
+	collision_v0 = speed
+	collision_ticks = rng.randi_range(8, 25)
+	var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
+	barrier = Node3D.new()
+	add_child(barrier)
+	var bm := BoxMesh.new()
+	bm.size = Vector3(2.5, 1.2, 0.6)
+	_mesh(bm, Color(1.0, 0.45, 0.05), Vector3.ZERO, barrier)
+	barrier.position = pos + fwd * 1.4 + Vector3(0, 0.6, 0)
+	barrier.rotation.y = yaw
+	_set_tag(TAG_FRONTAL, 1000000)
+
+
+func _step_collision(dt: float) -> Array:
+	prev_speed = speed
+	collision_t += 1
+	speed = maxf(0.0, collision_v0 * (1.0 - float(collision_t) / float(collision_ticks)))
+	var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
+	pos += fwd * speed * dt
+	var ax := (speed - prev_speed) / dt / G
+	var jolt := 0.0
+	var gy := 0.0
+	if collision_t <= collision_ticks:
+		var s := sin(PI * (collision_t - 0.5) / collision_ticks)
+		jolt = 0.3 * absf(ax) * s
+		gy = -150.0 * s                             # nose pitches into the obstacle
+	lean = lerpf(lean, 0.0, minf(1.0, 5.0 * dt))
+	bike.position = pos
+	bike.rotation = Vector3(0, yaw, -deg_to_rad(lean))
+	return [ax, 0.0, cos(deg_to_rad(lean)) + jolt, 0.0, gy, 0.0, speed, lean]
+
+
+func _vehicle_pos() -> Vector3:
+	if mode == Mode.CRASH and rb:
+		return rb.global_position
+	return pos
+
+
+func _send(raw: Array) -> void:
+	if raw.size() != 8:
+		return
+	var v: Array = []
+	for i in 3:
+		v.append(clampf(float(raw[i]) + randfn(0.0, 0.02), -IMU_RANGE_G, IMU_RANGE_G))
+	for i in range(3, 6):
+		v.append(clampf(float(raw[i]) + randfn(0.0, 0.5), -GYRO_RANGE_DPS, GYRO_RANGE_DPS))
+	v.append(maxf(float(raw[6]), 0.0))
+	v.append(float(raw[7]) + randfn(0.0, 0.3))
+	last_speed = v[6]
+	last_lean = v[7]
+
+	# Fake GPS: start at the landmark, move with the vehicle (-Z north, +X east).
+	var p := _vehicle_pos()
+	lat += -(p.z - last_vehicle_pos.z) / 111320.0
+	lon += (p.x - last_vehicle_pos.x) / (111320.0 * cos(deg_to_rad(lat)))
+	last_vehicle_pos = p
+	var lat_e7 := int(round(lat * 1e7))
+	var lon_e7 := int(round(lon * 1e7))
+
+	var buf := StreamPeerBuffer.new()
+	buf.big_endian = false
+	buf.put_u32(MAGIC)
+	buf.put_u16(PROTO_VER)
+	buf.put_u16(0 if blind else tag)
+	buf.put_u32(seq & 0xFFFFFFFF)
+	buf.put_u32(0)
+	buf.put_u64(tick * 10000)                       # sim time in microseconds (100 Hz)
+	for f in v:
+		buf.put_float(f)
+	buf.put_32(lat_e7)
+	buf.put_32(lon_e7)
+	var pkt := buf.data_array
+	if pkt.size() == 64:
+		udp.put_packet(pkt)
+		sent += 1
+
+	if rec:                                         # same columns as tools/scenario_gen.py
+		rec.store_line("%d,%d,%d,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%d,%d" % [
+				seq, tick * 10000, tag, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], lat_e7, lon_e7])
+	seq += 1
+
+
+func _toggle_recording() -> void:
+	if rec:
+		rec.close()
+		rec = null
+		print("RiderCore sim: recording saved to ", ProjectSettings.globalize_path(rec_path))
+		return
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://recordings"))
+	var stamp := Time.get_datetime_string_from_system().replace(":", "-")
+	rec_path = "res://recordings/ride_%s.csv" % stamp
+	rec = FileAccess.open(rec_path, FileAccess.WRITE)
+	if rec:
+		rec.store_line("seq,ts_us,flags,ax,ay,az,gx,gy,gz,speed_mps,lean_deg,lat_e7,lon_e7")
+
+
+func _process(_delta: float) -> void:
+	var target := _vehicle_pos()
+	var back := Vector3(sin(yaw), 0, cos(yaw))
+	var want := target + back * 7.0 + Vector3(0, 3.0, 0)
+	if cam_ready:
+		cam.position = cam.position.lerp(want, 0.15)
+	else:
+		cam.position = want
+		cam_ready = true
+	cam.look_at(target + Vector3(0, 1.0, 0), Vector3.UP)
+	_update_hud()
+
+
+func _update_hud() -> void:
+	var dest := "QNX target" if using_config \
+			else "localhost - set RIDERCORE_HOST to reach QNX"
+	var vname := "e-trike" if trike else "motorcycle"
+	var mode_s: String = ["RIDING", "CRASHED (Godot physics)", "FRONTAL COLLISION"][mode]
+	var event_s: String = TAG_NAMES.get(tag, "?")
+	var flags := ""
+	if blind:
+		flags += "   BLIND"
+	if rec:
+		flags += "   REC"
+	hud.text = "RiderCore sim  |  %s  |  %s\n" % [vname, mode_s] \
+			+ "speed %5.1f km/h   lean %5.1f deg   event: %s\n" % [last_speed * 3.6, last_lean, event_s] \
+			+ "sending 100 Hz to %s   packets %d%s\n\n" % [dest, sent, flags] \
+			+ "W/S throttle/brake   A/D steer   C crash   X frontal collision\n" \
+			+ "T motorcycle/e-trike   B blind   F2 record   R reset"

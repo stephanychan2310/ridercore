@@ -1,0 +1,54 @@
+# Host tests for the pure-C core. From the repo root:
+#   mingw32-make -f tests/Makefile.host test   (Linux: make -f ...)
+
+CC      = gcc
+ifeq ($(OS),Windows_NT)
+  PY    = python
+  EXE   = .exe
+  # MinGW has no ASan runtime; trap on undefined behaviour instead.
+  SAN   = -fsanitize=undefined -fsanitize-trap=undefined
+else
+  PY    = python3
+  EXE   =
+  SAN   = -fsanitize=address,undefined -fno-omit-frame-pointer
+endif
+
+WARN    = -Wall -Wextra -Werror -Wconversion -Wshadow -Wstrict-prototypes
+CFLAGS  = -std=c11 -O2 -g $(WARN) $(SAN) -Icommon -Icore
+LDLIBS  = -lm -lpthread
+
+CORE    = core/sha256.c core/hmac.c core/hashchain.c core/ring.c core/detector.c core/ecall.c
+TEST    = build/test_core$(EXE)
+DATA    = tests/data
+OUT     = tests/out
+VERIFY  = $(PY) tools/verify.py
+
+.PHONY: all test data crosscheck clean
+
+all: $(TEST)
+
+$(TEST): tests/test_core.c $(CORE) $(wildcard core/*.h) common/rider_proto.h
+	$(PY) -c "import os; os.makedirs('build', exist_ok=True)"
+	$(CC) $(CFLAGS) -o $@ tests/test_core.c $(CORE) $(LDLIBS)
+
+data:
+	$(PY) tools/scenario_gen.py batch --out $(DATA) --per-scenario 30 --seed 42 --randomize
+	$(PY) -c "import os; os.makedirs('$(OUT)', exist_ok=True)"
+
+test: $(TEST) data
+	$(PY) -c "import os, subprocess, sys; sys.exit(subprocess.call([os.path.abspath(r'$(TEST)'), '$(DATA)', '$(OUT)']))"
+	$(MAKE) -f tests/Makefile.host crosscheck
+
+# Python (hashlib/hmac) must agree with our C SHA-256/HMAC chain, and catch all three attacks.
+crosscheck:
+	$(VERIFY) check $(OUT)/sample.rcl --test-key --anchor-file $(OUT)/sample.head
+	$(VERIFY) tamper $(OUT)/sample.rcl $(OUT)/tampered.rcl --record 300 --field speed_mps --value 3.0
+	$(VERIFY) check $(OUT)/tampered.rcl --test-key --expect-fail
+	$(VERIFY) forge $(OUT)/sample.rcl $(OUT)/forged.rcl --record 300 --field speed_mps --value 3.0 --forge-key-text attacker-guess
+	$(VERIFY) check $(OUT)/forged.rcl --test-key --expect-fail
+	$(VERIFY) forge $(OUT)/sample.rcl $(OUT)/stolen.rcl --record 300 --field speed_mps --value 3.0
+	$(VERIFY) check $(OUT)/stolen.rcl --test-key --anchor-file $(OUT)/sample.head --expect-fail
+	@echo CROSSCHECK PASSED: Python agrees with C, and all three tamper attacks were caught.
+
+clean:
+	$(PY) -c "import shutil; [shutil.rmtree(p, ignore_errors=True) for p in ('build', '$(DATA)', '$(OUT)')]"
