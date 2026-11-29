@@ -17,15 +17,18 @@ let loaded = false;
 let dispatchedAt = null;
 let announcedAt = -1;
 
-// [title, detail, banner classes]
+// [title, detail, banner classes, warning icon]
+// Red means a crash and nothing else. States where detection is off are amber with a
+// warning icon: "paused" (sensor lost) has a thin border, "OFF" (detector down) a heavy one.
 const BANNERS = {
-  NORMAL:     ["All clear", "Watching for crashes while you ride.", "bg-emerald-950 text-emerald-100 ring-emerald-500/50"],
-  IMPACT:     ["Impact detected", "Checking whether it was a crash…", "bg-amber-950 text-amber-100 ring-amber-400/60"],
-  COUNTDOWN:  ["Crash detected", "Emergency call starts when the countdown ends.", "bg-red-950 text-red-50 ring-red-500"],
-  DISPATCHED: ["Emergency services called", "Your location and crash details were sent.", "bg-red-700 text-white ring-red-400"],
-  CANCELLED:  ["Call cancelled", "You said you're OK. Ride safe.", "bg-sky-950 text-sky-100 ring-sky-400/50"],
-  LOST:       ["No sensor data", "Crash detection is paused until the sensor reconnects.", "bg-zinc-800 text-zinc-50 ring-zinc-500"],
-  OFFLINE:    ["Crash detector offline", "Waiting for it to restart.", "bg-zinc-800 text-zinc-50 ring-zinc-500"],
+  NORMAL:     ["All clear", "Watching for crashes while you ride.", "ring-1 bg-emerald-950 text-emerald-100 ring-emerald-500/50"],
+  IMPACT:     ["Impact detected", "Checking whether it was a crash…", "ring-1 bg-amber-950 text-amber-100 ring-amber-400/60"],
+  COUNTDOWN:  ["Crash detected", "Emergency call starts when the countdown ends.", "ring-1 bg-red-950 text-red-50 ring-red-500"],
+  DISPATCHED: ["Emergency services called", "Your location and crash details were sent.", "ring-1 bg-red-700 text-red-50 ring-red-400 light:bg-red-400 light:text-white light:ring-red-500"],
+  CANCELLED:  ["Call cancelled", "You said you're OK. Ride safe.", "ring-1 bg-sky-950 text-sky-100 ring-sky-400/50"],
+  LOST:       ["Crash detection paused", "No sensor data. Detection resumes when the sensor reconnects.", "ring-1 bg-amber-950 text-amber-100 ring-amber-400", true],
+  OFFLINE:    ["Crash detection is OFF", "The crash detector stopped. Waiting for the supervisor to restart it.", "ring-4 bg-amber-950 text-amber-50 ring-amber-400", true],
+  STALE:      ["Not live", "The dashboard lost its connection. What you see may be out of date.", "ring-1 bg-zinc-800 text-zinc-50 ring-zinc-500", true],
 };
 
 const KINDS = {
@@ -48,6 +51,11 @@ const PROC_LABELS = {
 // ---- Helpers ----------------------------------------------------------------
 
 function show(id, on) { $(id).classList.toggle("hidden", !on); }
+
+// Every tab title goes through here, so they can't drift apart.
+function setTitle(prefix) {
+  document.title = prefix ? `${prefix} · RiderCore` : "RiderCore";
+}
 
 function setText(id, value) {
   const el = $(id);
@@ -105,20 +113,34 @@ setInterval(() => {
   const stale = Date.now() - lastMsgAt > STALE_MS;
   if (stale === document.body.classList.contains("is-stale")) return;
   document.body.classList.toggle("is-stale", stale);
-  $("stale").querySelector("strong").textContent = "Dashboard disconnected.";
-  setText("stale-text", "Showing the last data received. Reconnecting…");
-  show("stale", stale);
-  if (stale) {
-    setLink("down", "Disconnected");
+  if (!stale) return;
+  // A frozen "All clear" must never pass for live: the banner says so, the rest dims.
+  setBanner("STALE");
+  show("banner", true);
+  setLink("down", "Disconnected");
+  if ($("alert").classList.contains("hidden")) {
+    setTitle("Not live");
     announce("Dashboard disconnected. The numbers shown are not live.");
+    return;
   }
+  // The countdown card says it more urgently, so don't repeat it in the banner above.
+  show("banner", false);
+  // Mid-countdown: crashd keeps counting on QNX, so a frozen number would lie. Show no
+  // number, keep the card and "I'm OK" at full strength, and say what really happens.
+  setText("count", "—");
+  show("count-unit", false);
+  $("alert").classList.add("ring-unknown");   // grey dashed ring: "unknown", not "zero"
+  setText("alert-sub", "Connection lost. The call will still go out unless RiderCore gets your cancel.");
+  setTitle("Connection lost");
+  announce("Connection lost. The emergency call will still go out unless your cancel gets through.", true);
 }, 500);
 
 // ---- Rendering --------------------------------------------------------------
 
 function setBanner(key) {
-  const [title, detail, cls] = BANNERS[key];
-  $("banner").className = "rounded-2xl px-5 py-4 ring-1 " + cls;
+  const [title, detail, cls, warn] = BANNERS[key];
+  $("banner").className = "rounded-2xl px-5 py-4 light:shadow-sm " + cls;
+  show("banner-warn", !!warn);
   setText("banner-title", title);
   setText("banner-detail", detail);
 }
@@ -129,7 +151,8 @@ function renderBanner(s) {
   else if (s.sensor_lost && s.state === "NORMAL") key = "LOST";
   else key = BANNERS[s.state] ? s.state : "OFFLINE";
   if (key !== renderBanner.last && loaded && !["COUNTDOWN", "DISPATCHED"].includes(key)) {
-    announce(BANNERS[key][0] + ". " + BANNERS[key][1]);
+    // Detection off is urgent: the rider has no protection until it's back.
+    announce(BANNERS[key][0] + ". " + BANNERS[key][1], key === "LOST" || key === "OFFLINE");
   }
   renderBanner.last = key;
   setBanner(key);
@@ -158,9 +181,12 @@ function renderCountdown(s) {
   }
 
   setText("alert-title", borderline ? "Possible crash. Are you OK?" : "Crash detected");
+  $("alert").classList.remove("ring-unknown");
+  setText("alert-sub", "Calling emergency services in");
+  show("count-unit", true);
   setText("count", s.countdown);
   $("ring").setAttribute("stroke-dashoffset", (RING_LEN * (1 - s.countdown / countFrom)).toFixed(1));
-  document.title = `(${s.countdown}s) Crash detected · RiderCore`;
+  setTitle(`(${s.countdown}s) Crash detected`);
 }
 
 function renderDispatch(s) {
@@ -187,7 +213,11 @@ function renderCluster(s) {
   const lean = Math.max(-90, Math.min(90, s.lean));
   const abs = Math.round(Math.abs(lean));
   setText("lean", abs + "°");
-  setText("lean-dir", abs < 2 ? "upright" : lean < 0 ? "left" : "right");
+  // Needle: green when riding, amber for a very deep lean, red past 60° (the bike is down;
+  // the same threshold the detector uses).
+  const side = lean < 0 ? "left" : "right";
+  setText("lean-dir", abs < 2 ? "upright" : abs > 60 ? `fallen ${side}` : side);
+  $("lean-line").setAttribute("class", abs > 60 ? "stroke-red-500" : abs > 45 ? "stroke-amber-400" : "stroke-emerald-400");
   $("lean-needle").setAttribute("transform", `rotate(${lean} 100 100)`);
 
   const busy = s.state === "IMPACT" || s.state === "COUNTDOWN";
@@ -234,14 +264,14 @@ function renderProcs(procs) {
     name.append(label, raw);
 
     const pid = document.createElement("td");
-    pid.className = "font-mono tabular-nums";
+    pid.className = "hidden font-mono tabular-nums sm:table-cell";
     pid.textContent = p.pid || "–";
 
     const status = document.createElement("td");
     const dot = document.createElement("span");
     dot.className = "mr-1.5 inline-block h-2 w-2 rounded-full " + (p.alive ? "bg-emerald-400" : "bg-red-500");
     dot.setAttribute("aria-hidden", "true");
-    status.className = p.alive ? "text-emerald-300" : "font-semibold text-red-300";
+    status.className = "whitespace-nowrap " + (p.alive ? "text-emerald-300" : "font-semibold text-red-300");
     status.append(dot, p.alive ? "Running" : "Down");
 
     const restarts = document.createElement("td");
@@ -285,7 +315,13 @@ function render(s) {
   if (document.body.classList.contains("is-stale")) {
     document.body.classList.remove("is-stale");
     show("stale", false);
-    announce("Dashboard reconnected.");
+    if (s.state === "COUNTDOWN") {
+      // Say how long is left right away; don't make a screen-reader user wait for the next milestone.
+      announce(`Reconnected. ${s.countdown} seconds until the emergency call.`, true);
+      announcedAt = s.countdown;
+    } else {
+      announce("Dashboard reconnected.");
+    }
   }
   setLink("live", "Live");
 
@@ -295,11 +331,19 @@ function render(s) {
   renderCluster(s);
   renderEngineering(s);
 
-  if (s.state !== "COUNTDOWN") document.title = s.state === "DISPATCHED" ? "Help called · RiderCore" : "RiderCore";
+  if (s.state !== "COUNTDOWN") {
+    const off = renderBanner.last === "LOST" || renderBanner.last === "OFFLINE";
+    setTitle(s.state === "DISPATCHED" ? "Help called" : off ? "Detection off" : "");
+  }
   lastState = s.state;
 }
 
 // ---- Latency chart ----------------------------------------------------------
+
+// A theme colour as the canvas needs it, e.g. themeColor("zinc-800") -> "rgb(39 39 42)".
+function themeColor(name) {
+  return `rgb(${getComputedStyle(document.documentElement).getPropertyValue("--" + name).trim()})`;
+}
 
 function drawChart() {
   const c = $("chart");
@@ -308,25 +352,30 @@ function drawChart() {
   const w = (c.width = c.clientWidth * dpr);
   const h = (c.height = c.clientHeight * dpr);
   const top = Math.max(200, ...p99s) * 1.2;
-  const pad = 22 * dpr;
+  const pad = 12 * dpr;
+  const gutter = 52 * dpr;            // axis labels live here, clear of the line
 
   ctx.clearRect(0, 0, w, h);
   ctx.font = `${11 * dpr}px ui-monospace, monospace`;
+  ctx.textAlign = "right";
+  ctx.textBaseline = "middle";
   ctx.lineWidth = 1;
   for (let i = 0; i <= 3; i++) {
     const y = pad + ((h - pad - 6 * dpr) * i) / 3;
-    ctx.strokeStyle = "#27272a";
-    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
-    ctx.fillStyle = "#a1a1aa";
-    ctx.fillText(`${Math.round(top * (1 - i / 3))} µs`, 6 * dpr, y - 4 * dpr);
+    ctx.strokeStyle = themeColor("zinc-700");
+    ctx.globalAlpha = 0.6;
+    ctx.beginPath(); ctx.moveTo(gutter, y); ctx.lineTo(w, y); ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = themeColor("zinc-400");
+    ctx.fillText(`${Math.round(top * (1 - i / 3))} µs`, gutter - 8 * dpr, y);
   }
 
-  ctx.strokeStyle = "#34d399";
+  ctx.strokeStyle = themeColor("emerald-400");
   ctx.lineWidth = 2 * dpr;
   ctx.lineJoin = "round";
   ctx.beginPath();
   p99s.forEach((v, i) => {
-    const x = (i / (HISTORY - 1)) * w;
+    const x = gutter + (i / (HISTORY - 1)) * (w - gutter);
     const y = h - 6 * dpr - (v / top) * (h - pad - 6 * dpr);
     i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
   });
@@ -348,8 +397,16 @@ async function post(url) {
     const j = await r.json().catch(() => ({}));
     return { ok: r.ok && j.ok !== false, msg: j.msg || j.error || r.statusText };
   } catch {
-    return { ok: false, msg: "Can't reach the dashboard server." };
+    return { ok: false, network: true, msg: "RiderCore isn't reachable right now." };
   }
+}
+
+// One sentence per failure, whatever punctuation the server's reason has.
+function cancelError(r) {
+  if (r.network) return "Couldn't send your cancel. RiderCore isn't reachable right now. Try again.";
+  const why = String(r.msg || "").trim().replace(/[.!\s]+$/, "");
+  if (why === "nothing to cancel") return "There's no call to cancel.";
+  return why ? `Couldn't cancel: ${why}. Try again.` : "Couldn't cancel. Try again.";
 }
 
 function resetOkButton() {
@@ -369,7 +426,7 @@ $("ok-btn").addEventListener("click", async () => {
   } else {
     resetOkButton();
     btn.focus();
-    toast(r.msg === "nothing to cancel" ? "There's no call to cancel." : `Couldn't cancel: ${r.msg}. Try again.`);
+    toast(cancelError(r));
   }
 });
 
@@ -398,6 +455,26 @@ $("drawer").addEventListener("toggle", () => {
   if ($("drawer").open) drawChart();
 });
 addEventListener("resize", () => { if ($("drawer").open) drawChart(); });
+
+// ---- Theme ------------------------------------------------------------------
+// index.html sets the starting theme before first paint; this button flips and saves it.
+
+function syncThemeButton() {
+  const light = document.documentElement.classList.contains("light");
+  show("icon-sun", !light);
+  show("icon-moon", light);
+  const label = light ? "Switch to dark mode" : "Switch to light mode";
+  $("theme-btn").setAttribute("aria-label", label);
+  $("theme-btn").title = label;
+}
+
+$("theme-btn").addEventListener("click", () => {
+  const light = document.documentElement.classList.toggle("light");
+  try { localStorage.setItem("rc-theme", light ? "light" : "dark"); } catch { /* not saved: fine */ }
+  syncThemeButton();
+  if ($("drawer").open) drawChart();
+});
+syncThemeButton();
 
 // ---- Stream -----------------------------------------------------------------
 

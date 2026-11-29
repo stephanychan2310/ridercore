@@ -387,7 +387,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_C:
 			_start_crash()
 		KEY_X:
-			_start_collision()
+			# E-trike: upright stop (a three-wheeler doesn't tip). Motorcycle: hits the
+			# barrier and falls, like a real two-wheeler.
+			if trike:
+				_start_collision()
+			else:
+				_start_barrier_fall()
 		KEY_T:
 			trike = not trike
 			_spawn_vehicle()
@@ -617,16 +622,39 @@ func _start_collision(spawn_barrier := true) -> void:
 	collision_v0 = speed
 	collision_ticks = rng.randi_range(8, 25)
 	_set_tag(TAG_FRONTAL, 1000000)
-	if not spawn_barrier:              # something real was hit (a sign post)
+	if spawn_barrier:                  # not when something real was hit (a sign post)
+		_spawn_barrier()
+
+
+func _start_barrier_fall() -> void:
+	# Motorcycle into a wall: the barrier is solid, so the tumbling bike slams into it.
+	if mode != Mode.RIDE or speed < 2.0:
 		return
+	_spawn_barrier()
+	_start_crash()
+
+
+func _spawn_barrier() -> void:
+	# Orange block 1.4 m ahead. A StaticBody3D, so a crashing bike hits it instead of
+	# passing through; the upright e-trike stop never reaches it.
 	var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
-	barrier = Node3D.new()
-	add_child(barrier)
+	var body := StaticBody3D.new()
+	var slick := PhysicsMaterial.new()           # no friction: a bike that hits it can still
+	slick.friction = 0.0                          # roll over instead of being pinned upright
+	slick.bounce = 0.1
+	body.physics_material_override = slick
+	barrier = body
+	add_child(body)
 	var bm := BoxMesh.new()
 	bm.size = Vector3(2.5, 1.2, 0.6)
-	_mesh(bm, Color(1.0, 0.45, 0.05), Vector3.ZERO, barrier)
-	barrier.position = pos + fwd * 1.4 + Vector3(0, 0.6, 0)
-	barrier.rotation.y = yaw
+	_mesh(bm, Color(1.0, 0.45, 0.05), Vector3.ZERO, body)
+	var cs := CollisionShape3D.new()
+	var shape := BoxShape3D.new()
+	shape.size = bm.size
+	cs.shape = shape
+	body.add_child(cs)
+	body.position = pos + fwd * 1.4 + Vector3(0, 0.6, 0)
+	body.rotation.y = yaw
 
 
 func _step_collision(dt: float) -> Array:

@@ -9,7 +9,7 @@
     max-width: 100%;
     border-radius: 0.375rem;
     color: transparent !important;
-    background-color: rgb(63 63 70 / 0.7) !important;   /* zinc-700 */
+    background-color: rgb(var(--zinc-700) / 0.7) !important;
     user-select: none;
   }
   /* Block elements (headings, paragraphs, values) get one bar per line. */
@@ -18,13 +18,13 @@
   .skel-block { display: none; }
   .is-loading .skel-block {
     display: block;
-    background-color: rgb(39 39 42);                     /* zinc-800 */
+    background-color: rgb(var(--zinc-800));
   }
 
   @media (prefers-reduced-motion: no-preference) {
     .is-loading .skel,
     .is-loading .skel-block {
-      background-image: linear-gradient(90deg, transparent 0%, rgb(255 255 255 / 0.08) 50%, transparent 100%);
+      background-image: linear-gradient(90deg, transparent 0%, rgb(var(--zinc-50) / 0.08) 50%, transparent 100%);
       background-size: 200% 100%;
       background-repeat: no-repeat;
       animation: skel-shimmer 1.4s ease-in-out infinite;
@@ -40,7 +40,21 @@
     to   { background-position: -50% 0; }
   }
 
+  /* Link lost mid-countdown: a full grey dashed ring reads as "unknown". CSS beats the SVG
+   * attributes, so removing the class hands control straight back to the progress maths. */
+  .ring-unknown #ring {
+    stroke: rgb(var(--zinc-500));
+    stroke-width: 4;
+    stroke-linecap: butt;
+    stroke-dasharray: 8 6;
+    stroke-dashoffset: 0;
+    transition: none;
+  }
+
   /* Values dim when the live stream drops, so old numbers never look live. */
+  /* The countdown (#alert) and responder card (#dispatch) stay at full contrast: the link
+   * can drop during a real crash, and that's when someone needs "I'm OK", the location and
+   * the crash log ID. app.js replaces the frozen countdown number instead. */
   .is-stale #cluster,
-  .is-stale #drawer { opacity: 0.55; }
+  .is-stale #drawer { opacity: 0.7; }
 }
