@@ -45,14 +45,16 @@ static inline int rc_parse_int(const char *prog, const char *s, long lo, long hi
     return (int)v;
 }
 
-/* Current thread -> SCHED_FIFO prio. Returns 1 on success (needs root). */
-static inline int rc_set_fifo(int prio)
+/* Current thread -> policy/prio. Returns 1 on success (needs root). */
+static inline int rc_set_sched(int policy, int prio)
 {
     struct sched_param sp;
     memset(&sp, 0, sizeof sp);
     sp.sched_priority = prio;
-    return pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) == 0;
+    return pthread_setschedparam(pthread_self(), policy, &sp) == 0;
 }
+
+static inline int rc_set_fifo(int prio) { return rc_set_sched(SCHED_FIFO, prio); }
 
 /* Map sensord's ring read-only. NULL if it doesn't exist yet. */
 static inline const ring_t *rc_ring_open_ro(void)

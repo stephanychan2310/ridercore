@@ -26,6 +26,11 @@
 #define RC_PRIO_SENSORD    45
 #define RC_PRIO_RECORDER   40
 #define RC_PRIO_SHELL      10
+#define RC_PRIO_CLUSTERD    9                 /* SCHED_RR, below the shell */
+#define RC_PRIO_NAVMEDIA    5                 /* SCHED_RR, non-safety load */
+
+#define RC_DASH_PORT 8080
+#define RC_WEB_DIR   "/data/ridercore/web"
 
 #define RC_MSG_TIMEOUT_NS     (100ULL * 1000ULL * 1000ULL)
 #define RC_TICK_MS            100u

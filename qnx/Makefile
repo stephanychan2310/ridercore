@@ -7,7 +7,8 @@ CORE    = ../core/ring.c
 HDRS    = common/ipc.h common/health.h common/rcutil.h ../common/rider_proto.h ../core/ring.h
 
 PROGS   = udp_probe/build/udp_probe sensord/build/sensord ringdump/build/ringdump \
-          crashd/build/crashd rcctl/build/rcctl recorder/build/recorder supervisor/build/supervisor
+          crashd/build/crashd rcctl/build/rcctl recorder/build/recorder supervisor/build/supervisor \
+          clusterd/build/clusterd navmedia/build/navmedia
 CRYPTO  = ../core/hashchain.c ../core/hmac.c ../core/sha256.c
 
 all: $(PROGS)
@@ -37,6 +38,14 @@ recorder/build/recorder: recorder/recorder.c $(CRYPTO) $(CORE) $(HDRS)
 	$(CC) $(CFLAGS) -o $@ $< $(CRYPTO) $(CORE)
 
 supervisor/build/supervisor: supervisor/supervisor.c $(HDRS)
+	mkdir -p $(@D)
+	$(CC) $(CFLAGS) -o $@ $<
+
+clusterd/build/clusterd: clusterd/clusterd.c $(CORE) $(HDRS)
+	mkdir -p $(@D)
+	$(CC) $(CFLAGS) -o $@ $< $(CORE) -lsocket
+
+navmedia/build/navmedia: navmedia/navmedia.c $(HDRS)
 	mkdir -p $(@D)
 	$(CC) $(CFLAGS) -o $@ $<
 

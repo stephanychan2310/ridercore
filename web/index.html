@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>RiderCore</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="is-loading min-h-screen bg-zinc-950 font-sans text-zinc-100 antialiased">
+  <a href="#rider" class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-white focus:px-4 focus:py-2 focus:text-zinc-900">Skip to rider view</a>
+
+  <!-- Screen-reader announcements for urgent changes (crash, countdown milestones, dispatch). -->
+  <div id="sr-urgent" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
+  <div id="sr-polite" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
+  <header class="border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur">
+    <div class="mx-auto flex max-w-5xl items-center justify-between gap-4 px-4 py-3">
+      <p class="text-lg font-semibold tracking-wide">Rider<span class="text-emerald-400">Core</span></p>
+      <div class="flex items-center gap-3 text-sm">
+        <span id="demo-badge" class="hidden rounded-full bg-violet-500/15 px-2.5 py-0.5 text-xs font-medium text-violet-300 ring-1 ring-violet-400/40">Demo mode</span>
+        <span class="flex items-center gap-2 text-zinc-300" id="link">
+          <span id="link-dot" class="h-2.5 w-2.5 rounded-full bg-zinc-500" aria-hidden="true"></span>
+          <span id="link-text">Connecting…</span>
+        </span>
+      </div>
+    </div>
+  </header>
+
+  <main id="rider" tabindex="-1" aria-busy="true" class="mx-auto max-w-5xl space-y-4 px-4 py-5 focus:outline-none">
+    <h1 class="sr-only">RiderCore rider dashboard</h1>
+    <p id="loading-sr" class="sr-only" role="status">Loading live data…</p>
+
+    <!-- Shown when the live stream drops, so frozen numbers never pass for live ones. -->
+    <div id="stale" class="hidden rounded-xl bg-zinc-800 px-4 py-3 text-sm text-zinc-100 ring-1 ring-zinc-600" role="status">
+      <strong class="font-semibold">Dashboard disconnected.</strong>
+      <span id="stale-text">Showing the last data received. Reconnecting…</span>
+    </div>
+
+    <!-- Status: the one thing a rider should read at a glance. -->
+    <section id="banner" aria-labelledby="banner-title"
+             class="rounded-2xl px-5 py-4 ring-1 bg-zinc-900 text-zinc-100 ring-zinc-800">
+      <h2 id="banner-title" class="skel text-2xl font-bold tracking-tight">Waiting for data</h2>
+      <p id="banner-detail" class="skel mt-0.5 text-base opacity-90">Connecting to the crash detector.</p>
+    </section>
+
+    <!-- Countdown: shown only while a call is about to go out. -->
+    <section id="alert" aria-labelledby="alert-title"
+             class="hidden rounded-2xl bg-red-950 p-5 text-center ring-2 ring-red-500 sm:p-8">
+      <h2 id="alert-title" class="text-2xl font-bold text-white sm:text-3xl">Crash detected</h2>
+      <p class="mt-1 text-red-100">Calling emergency services in</p>
+
+      <div class="relative mx-auto my-4 h-44 w-44 sm:h-52 sm:w-52" aria-hidden="true">
+        <svg viewBox="0 0 120 120" class="h-full w-full -rotate-90">
+          <circle cx="60" cy="60" r="52" fill="none" stroke="#7f1d1d" stroke-width="10"/>
+          <circle id="ring" cx="60" cy="60" r="52" fill="none" stroke="#f87171" stroke-width="10" stroke-linecap="round"
+                  stroke-dasharray="326.7" stroke-dashoffset="0" class="motion-safe:transition-[stroke-dashoffset] motion-safe:duration-1000 motion-safe:ease-linear"/>
+        </svg>
+        <div class="absolute inset-0 flex flex-col items-center justify-center">
+          <span id="count" class="font-mono text-6xl font-bold tabular-nums text-white">30</span>
+          <span class="text-sm text-red-100">seconds</span>
+        </div>
+      </div>
+
+      <button id="ok-btn" type="button"
+              class="mx-auto flex min-h-[4.5rem] w-full max-w-md flex-col items-center justify-center rounded-2xl bg-white px-6 py-4 text-red-800 shadow-lg hover:bg-red-50 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white focus-visible:ring-offset-4 focus-visible:ring-offset-red-950 disabled:cursor-wait disabled:opacity-70 motion-safe:transition motion-safe:active:scale-[0.98]">
+        <span id="ok-main" class="text-3xl font-extrabold">I'm OK</span>
+        <span id="ok-sub" class="text-sm font-semibold">Cancel the emergency call</span>
+      </button>
+      <p id="alert-hint" class="mt-3 text-sm text-red-100">If you don't tap, help is called automatically.</p>
+    </section>
+
+    <!-- Dispatch: what the emergency call carried. Written for a dispatcher. -->
+    <section id="dispatch" aria-labelledby="dispatch-title" class="hidden rounded-2xl bg-zinc-900 p-5 ring-2 ring-amber-400">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 id="dispatch-title" class="text-lg font-semibold text-amber-200">Emergency call sent</h2>
+          <p class="text-sm text-zinc-300">Seen at <span id="d-time">–</span></p>
+        </div>
+        <span id="sev" class="rounded-full bg-amber-400/15 px-3 py-1 text-sm font-semibold text-amber-200 ring-1 ring-amber-400/40">Severity –</span>
+      </div>
+      <dl class="mt-4 grid grid-cols-2 gap-x-6 gap-y-3 text-sm sm:grid-cols-4">
+        <div><dt class="text-zinc-400">What happened</dt><dd id="d-kind" class="mt-0.5 text-base">–</dd></div>
+        <div><dt class="text-zinc-400">Peak impact</dt><dd id="d-g" class="mt-0.5 font-mono text-base">–</dd></div>
+        <div><dt class="text-zinc-400">Speed before</dt><dd id="d-kmh" class="mt-0.5 font-mono text-base">–</dd></div>
+        <div><dt class="text-zinc-400">Max lean</dt><dd id="d-lean" class="mt-0.5 font-mono text-base">–</dd></div>
+        <div class="col-span-2">
+          <dt class="text-zinc-400">Location</dt>
+          <dd id="d-loc" class="mt-0.5 font-mono text-base">–</dd>
+        </div>
+        <div class="col-span-2"><dt class="text-zinc-400">Crash log ID</dt><dd id="d-anchor" class="mt-0.5 font-mono text-base">–</dd></div>
+      </dl>
+    </section>
+
+    <!-- Rider cluster -->
+    <section id="cluster" aria-label="Riding data" class="grid gap-4 md:grid-cols-3 motion-safe:transition-opacity">
+      <div class="rounded-2xl bg-zinc-900 p-5 text-center ring-1 ring-zinc-800">
+        <h2 class="text-sm font-medium text-zinc-400">Speed</h2>
+        <p class="mt-2 font-mono text-7xl font-bold tabular-nums leading-none"><span class="skel" id="speed">0</span></p>
+        <p class="mt-1 text-sm text-zinc-400">km/h</p>
+      </div>
+
+      <div class="rounded-2xl bg-zinc-900 p-5 text-center ring-1 ring-zinc-800">
+        <h2 class="text-sm font-medium text-zinc-400">Lean angle</h2>
+        <svg viewBox="0 0 200 116" class="mx-auto mt-2 w-full max-w-[230px]" aria-hidden="true">
+          <path d="M20 100 A80 80 0 0 1 180 100" fill="none" stroke="#3f3f46" stroke-width="10" stroke-linecap="round"/>
+          <g stroke="#71717a" stroke-width="2">
+            <line x1="100" y1="12" x2="100" y2="24"/>
+            <line x1="56" y1="23.8" x2="62" y2="34.2"/><line x1="144" y1="23.8" x2="138" y2="34.2"/>
+            <line x1="23.8" y1="56" x2="34.2" y2="62"/><line x1="176.2" y1="56" x2="165.8" y2="62"/>
+          </g>
+          <text x="8" y="114" fill="#a1a1aa" font-size="13" font-family="ui-sans-serif, system-ui">L</text>
+          <text x="184" y="114" fill="#a1a1aa" font-size="13" font-family="ui-sans-serif, system-ui">R</text>
+          <g id="lean-needle" transform="rotate(0 100 100)" class="skel-hide motion-safe:transition-transform">
+            <line x1="100" y1="100" x2="100" y2="30" stroke="#34d399" stroke-width="5" stroke-linecap="round"/>
+          </g>
+          <circle cx="100" cy="100" r="7" fill="#e4e4e7"/>
+        </svg>
+        <p class="font-mono text-2xl tabular-nums"><span class="skel" id="lean">0°</span> <span id="lean-dir" class="skel font-sans text-base text-zinc-400">upright</span></p>
+      </div>
+
+      <div class="rounded-2xl bg-zinc-900 p-5 ring-1 ring-zinc-800">
+        <h2 class="text-sm font-medium text-zinc-400">Crash recorder</h2>
+        <p class="mt-3 inline-flex items-center gap-2 rounded-full bg-zinc-800 px-3 py-1 text-sm">
+          <span id="bb-dot" class="skel-hide h-2.5 w-2.5 rounded-full bg-emerald-400" aria-hidden="true"></span>
+          <span class="skel" id="bb-text">Recording</span>
+        </p>
+        <p id="bb-help" class="skel mt-2 text-sm text-zinc-300">Keeps the last few seconds of riding data and seals them if you crash.</p>
+        <dl id="bb-details" class="mt-3 hidden space-y-1.5 text-sm">
+          <div class="flex justify-between gap-3"><dt class="text-zinc-400">Samples saved</dt><dd id="bb-records" class="font-mono">–</dd></div>
+          <div class="flex justify-between gap-3"><dt class="text-zinc-400">File</dt><dd id="bb-file" class="truncate font-mono" title="">–</dd></div>
+          <div class="flex justify-between gap-3"><dt class="text-zinc-400">Log ID</dt><dd id="bb-anchor" class="font-mono">–</dd></div>
+        </dl>
+      </div>
+    </section>
+
+    <!-- For judges and engineers: proof that safety stays isolated. -->
+    <details id="drawer" class="group rounded-2xl bg-zinc-900 ring-1 ring-zinc-800">
+      <summary class="flex cursor-pointer select-none list-none items-center justify-between gap-3 rounded-2xl px-5 py-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 [&::-webkit-details-marker]:hidden">
+        <span>
+          <span class="block font-semibold">Under the hood</span>
+          <span class="block text-sm text-zinc-400">Detection speed, process health and fault tests</span>
+        </span>
+        <svg class="h-5 w-5 shrink-0 text-zinc-400 motion-safe:transition-transform group-open:rotate-180" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M5.2 7.2a.75.75 0 0 1 1.06 0L10 10.94l3.74-3.74a.75.75 0 1 1 1.06 1.06l-4.27 4.27a.75.75 0 0 1-1.06 0L5.2 8.26a.75.75 0 0 1 0-1.06Z" clip-rule="evenodd"/></svg>
+      </summary>
+
+      <div class="space-y-6 border-t border-zinc-800 px-5 pb-5 pt-4">
+
+        <section aria-labelledby="lat-title">
+          <h3 id="lat-title" class="font-medium">Time to decide</h3>
+          <p class="text-sm text-zinc-400">From a sensor packet arriving to the crash detector's decision, in microseconds (µs).</p>
+          <dl class="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <div class="rounded-xl bg-zinc-950 px-3 py-2"><dt class="text-xs text-zinc-400">Typical (p50)</dt><dd id="p50" class="skel font-mono text-xl tabular-nums">–</dd></div>
+            <div class="rounded-xl bg-zinc-950 px-3 py-2"><dt class="text-xs text-zinc-400">p95</dt><dd id="p95" class="skel font-mono text-xl tabular-nums">–</dd></div>
+            <div class="rounded-xl bg-zinc-950 px-3 py-2"><dt class="text-xs text-zinc-400">p99</dt><dd id="p99" class="skel font-mono text-xl tabular-nums">–</dd></div>
+            <div class="rounded-xl bg-zinc-950 px-3 py-2"><dt class="text-xs text-zinc-400">Worst so far</dt><dd id="pmax" class="skel font-mono text-xl tabular-nums">–</dd></div>
+          </dl>
+          <figure class="relative mt-3">
+            <div class="skel-block pointer-events-none absolute inset-x-0 top-0 h-36 rounded-xl" aria-hidden="true"></div>
+            <canvas id="chart" class="h-36 w-full rounded-xl bg-zinc-950" role="img" aria-label="p99 decision time chart: no data yet"></canvas>
+            <figcaption class="mt-1 text-xs text-zinc-400">p99 over the last 12 seconds. A flat line during the fault tests below means safety was not affected.</figcaption>
+          </figure>
+        </section>
+
+        <div class="grid gap-6 md:grid-cols-2">
+          <section aria-labelledby="proc-title">
+            <h3 id="proc-title" class="font-medium">Processes</h3>
+            <table class="mt-2 w-full text-sm">
+              <caption class="sr-only">QNX processes, their status and restart count</caption>
+              <thead class="text-left text-xs text-zinc-400">
+                <tr><th scope="col" class="py-1.5 font-medium">Process</th><th scope="col" class="font-medium">PID</th><th scope="col" class="font-medium">Status</th><th scope="col" class="text-right font-medium">Restarts</th></tr>
+              </thead>
+              <tbody id="procs">
+                <tr aria-hidden="true" class="skel-row border-t border-zinc-800"><td class="py-2"><span class="skel">sensord xx</span></td><td><span class="skel">0000</span></td><td><span class="skel">Running</span></td><td class="text-right"><span class="skel">0</span></td></tr>
+                <tr aria-hidden="true" class="skel-row border-t border-zinc-800"><td class="py-2"><span class="skel">sensord xx</span></td><td><span class="skel">0000</span></td><td><span class="skel">Running</span></td><td class="text-right"><span class="skel">0</span></td></tr>
+                <tr aria-hidden="true" class="skel-row border-t border-zinc-800"><td class="py-2"><span class="skel">sensord xx</span></td><td><span class="skel">0000</span></td><td><span class="skel">Running</span></td><td class="text-right"><span class="skel">0</span></td></tr>
+                <tr aria-hidden="true" class="skel-row border-t border-zinc-800"><td class="py-2"><span class="skel">sensord xx</span></td><td><span class="skel">0000</span></td><td><span class="skel">Running</span></td><td class="text-right"><span class="skel">0</span></td></tr>
+                <tr aria-hidden="true" class="skel-row border-t border-zinc-800"><td class="py-2"><span class="skel">sensord xx</span></td><td><span class="skel">0000</span></td><td><span class="skel">Running</span></td><td class="text-right"><span class="skel">0</span></td></tr>
+              </tbody>
+            </table>
+          </section>
+
+          <section aria-labelledby="link-title">
+            <h3 id="link-title" class="font-medium">Sensor link</h3>
+            <dl class="mt-2 space-y-1.5 text-sm">
+              <div class="flex justify-between gap-3"><dt class="text-zinc-400">Packets received</dt><dd id="rx-ok" class="skel font-mono tabular-nums">–</dd></div>
+              <div class="flex justify-between gap-3"><dt class="text-zinc-400">Packets lost</dt><dd id="rx-lost" class="skel font-mono tabular-nums">–</dd></div>
+              <div class="flex justify-between gap-3"><dt class="text-zinc-400">Packets rejected</dt><dd id="rx-rej" class="skel font-mono tabular-nums">–</dd></div>
+            </dl>
+          </section>
+        </div>
+
+        <section aria-labelledby="chaos-title">
+          <h3 id="chaos-title" class="font-medium">Fault tests</h3>
+          <p id="chaos-note" class="text-sm text-zinc-400">Break things on purpose and watch safety keep running.</p>
+          <div class="mt-3 grid gap-2 sm:grid-cols-2">
+            <button type="button" data-chaos="kill-nav" class="chaos rounded-xl bg-zinc-800 px-4 py-3 text-left ring-1 ring-zinc-700 hover:bg-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 disabled:cursor-not-allowed disabled:opacity-50" disabled>
+              <span class="block font-medium">Kill navigation and music</span>
+              <span class="block text-sm text-zinc-400">Crashes the non-safety process.</span>
+            </button>
+            <button type="button" data-chaos="hog" class="chaos rounded-xl bg-zinc-800 px-4 py-3 text-left ring-1 ring-zinc-700 hover:bg-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 disabled:cursor-not-allowed disabled:opacity-50" disabled>
+              <span class="block font-medium">Overload the CPU for 10 s</span>
+              <span class="block text-sm text-zinc-400">Busy loop on every core.</span>
+            </button>
+            <button type="button" data-chaos="flood" class="chaos rounded-xl bg-zinc-800 px-4 py-3 text-left ring-1 ring-zinc-700 hover:bg-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 disabled:cursor-not-allowed disabled:opacity-50" disabled>
+              <span class="block font-medium">Flood the sensor port</span>
+              <span class="block text-sm text-zinc-400">Sends 3,000 junk packets.</span>
+            </button>
+            <button type="button" data-chaos="kill-crashd" class="chaos rounded-xl bg-red-950 px-4 py-3 text-left ring-1 ring-red-800 hover:bg-red-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-300 disabled:cursor-not-allowed disabled:opacity-50" disabled>
+              <span class="block font-medium text-red-100">Kill the crash detector</span>
+              <span class="block text-sm text-red-200">The supervisor should restart it.</span>
+            </button>
+          </div>
+          <p id="chaos-msg" class="mt-2 min-h-[1.25rem] text-sm text-zinc-300" role="status" aria-live="polite"></p>
+        </section>
+      </div>
+    </details>
+  </main>
+
+  <div id="toast" role="status" aria-live="polite"
+       class="pointer-events-none fixed inset-x-4 bottom-4 mx-auto hidden max-w-sm rounded-xl bg-zinc-100 px-4 py-3 text-center text-sm font-medium text-zinc-900 shadow-lg"></div>
+  <script src="app.js"></script>
+</body>
+</html>

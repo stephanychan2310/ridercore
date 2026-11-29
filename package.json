@@ -1,0 +1,11 @@
+{
+  "name": "ridercore-dashboard",
+  "private": true,
+  "description": "Builds web/style.css for the RiderCore dashboard with Tailwind CSS",
+  "scripts": {
+    "css": "tailwindcss -i web/input.css -o web/style.css --minify"
+  },
+  "devDependencies": {
+    "tailwindcss": "3.4.17"
+  }
+}

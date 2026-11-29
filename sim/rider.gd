@@ -61,6 +61,7 @@ var last_lean := 0.0
 var bumps: Array = []                # active bumps: [start_tick, ticks, amp_g, pitch_dps]
 var potholes: Array = []             # [distance_m, lateral_x]
 var humps: Array = []                # distance_m
+var signs: Array = []                # [post position, node, upright rotation, knocked down]
 
 var collision_t := 0
 var collision_v0 := 0.0
@@ -176,26 +177,121 @@ func _build_world() -> void:
 		d += 10.0
 
 	# Potholes every 40-90 m at a random spot across the road: steer around them, or don't.
-	var hole := CylinderMesh.new()
-	hole.top_radius = 0.45
-	hole.bottom_radius = 0.45
-	hole.height = 0.02
+	var decor := RandomNumberGenerator.new()          # own seed: decoration never moves the potholes
+	decor.seed = 7
 	d = 60.0
 	while d < ROAD_LEN - 50.0:
 		var x := rng.randf_range(-4.5, 4.5)
 		potholes.append([d, x])
-		_mesh(hole, Color(0.08, 0.07, 0.06), Vector3(x, 0.025, -d), self)
+		_build_pothole(x, d, decor)
 		d += rng.randf_range(40.0, 90.0)
 
-	# Speed humps across the full road every 250 m (not on the rough stretch).
-	var hump := BoxMesh.new()
-	hump.size = Vector3(ROAD_W, 0.08, 0.6)
+	# Speed humps across the full road every 250 m (not on the rough stretch), alternating a
+	# striped rubber strip and a reflector-studded cushion, with a warning sign and painted
+	# lines on both approaches.
+	var warn_line := BoxMesh.new()
+	warn_line.size = Vector3(ROAD_W - 1.0, 0.005, 0.3)
 	d = 200.0
+	var n := 0
 	while d < ROAD_LEN - 50.0:
 		if d < ROUGH_START or d > ROUGH_END:
 			humps.append(d)
-			_mesh(hump, Color(0.95, 0.80, 0.10), Vector3(0, 0.04, -d), self)
+			if n % 2 == 0:
+				_build_strip(d)
+			else:
+				_build_cushion(d)
+			_build_warning_sign(d - 25.0, 1.0)         # riding away from the start
+			_build_warning_sign(d + 25.0, -1.0)        # riding back
+			for k in [6.0, 10.0, 14.0]:
+				_mesh(warn_line, BUMP_YELLOW, Vector3(0, 0.018, -(d - k)), self)
+				_mesh(warn_line, BUMP_YELLOW, Vector3(0, 0.018, -(d + k)), self)
+			n += 1
 		d += 250.0
+
+
+const BUMP_YELLOW := Color(0.98, 0.78, 0.05)
+const BUMP_BLACK := Color(0.06, 0.06, 0.06)
+
+
+func _build_strip(d: float) -> void:
+	# Rounded rubber bar: the top of a half-buried cylinder, in black/yellow segments.
+	var seg := CylinderMesh.new()
+	seg.top_radius = 0.25
+	seg.bottom_radius = 0.25
+	seg.height = 0.6
+	var x := -ROAD_W / 2.0 + 0.3
+	var i := 0
+	while x < ROAD_W / 2.0:
+		var mi := _mesh(seg, BUMP_YELLOW if i % 2 == 0 else BUMP_BLACK, Vector3(x, -0.13, -d), self)
+		mi.rotation_degrees = Vector3(0, 0, 90)      # cylinder axis across the road
+		x += 0.6
+		i += 1
+
+
+func _build_cushion(d: float) -> void:
+	# Wide rubber mat with rows of yellow reflector blocks on top.
+	var mat := BoxMesh.new()
+	mat.size = Vector3(ROAD_W, 0.07, 1.4)
+	_mesh(mat, BUMP_BLACK, Vector3(0, 0.035, -d), self)
+	var refl := BoxMesh.new()
+	refl.size = Vector3(0.35, 0.02, 0.12)
+	for row in [-0.45, 0.0, 0.45]:
+		var x := -ROAD_W / 2.0 + 0.5
+		while x < ROAD_W / 2.0:
+			_mesh(refl, BUMP_YELLOW, Vector3(x, 0.08, -d + row), self)
+			x += 0.9
+
+
+func _build_pothole(x: float, d: float, decor: RandomNumberGenerator) -> void:
+	# Broken grey rim, dark hole, darker centre for depth, loose chunks around the edge.
+	var rim := CylinderMesh.new()
+	rim.top_radius = 0.62
+	rim.bottom_radius = 0.62
+	rim.height = 0.01
+	_mesh(rim, Color(0.36, 0.35, 0.33), Vector3(x, 0.016, -d), self)
+	var hole := CylinderMesh.new()
+	hole.top_radius = 0.47
+	hole.bottom_radius = 0.47
+	hole.height = 0.01
+	_mesh(hole, Color(0.09, 0.08, 0.07), Vector3(x, 0.021, -d), self)
+	var deep := CylinderMesh.new()
+	deep.top_radius = 0.28
+	deep.bottom_radius = 0.28
+	deep.height = 0.01
+	_mesh(deep, Color(0.02, 0.02, 0.02), Vector3(x + 0.05, 0.026, -d - 0.04), self)
+	var chunk := BoxMesh.new()
+	chunk.size = Vector3(0.12, 0.04, 0.09)
+	for i in 5:
+		var ang := decor.randf_range(0.0, TAU)
+		var r := decor.randf_range(0.55, 0.8)
+		var c := _mesh(chunk, Color(0.30, 0.29, 0.28), Vector3(x + cos(ang) * r, 0.03, -d + sin(ang) * r), self)
+		c.rotation = Vector3(0, decor.randf_range(0.0, TAU), decor.randf_range(-0.3, 0.3))
+
+
+func _build_warning_sign(d: float, dir: float) -> void:
+	# Yellow diamond on a post at the right-hand roadside for traffic heading dir
+	# (1 = away from the start, -1 = back towards it).
+	var board := Node3D.new()
+	board.position = Vector3(dir * (ROAD_W / 2.0 + 1.0), 0, -d)
+	board.rotation_degrees = Vector3(0, 0 if dir > 0 else 180, 0)
+	add_child(board)
+	signs.append([board.position, board, board.quaternion, false])
+	var post := CylinderMesh.new()
+	post.top_radius = 0.04
+	post.bottom_radius = 0.04
+	post.height = 2.0
+	_mesh(post, Color(0.6, 0.6, 0.62), Vector3(0, 1.0, 0), board)
+	var plate := BoxMesh.new()
+	plate.size = Vector3(0.75, 0.75, 0.03)
+	var p := _mesh(plate, BUMP_BLACK, Vector3(0, 2.2, 0), board)
+	p.rotation_degrees = Vector3(0, 0, 45)
+	var face := BoxMesh.new()
+	face.size = Vector3(0.65, 0.65, 0.04)
+	var f := _mesh(face, BUMP_YELLOW, Vector3(0, 2.2, 0), board)
+	f.rotation_degrees = Vector3(0, 0, 45)
+	var mark := BoxMesh.new()                         # the bump symbol: a black bar
+	mark.size = Vector3(0.4, 0.08, 0.05)
+	_mesh(mark, BUMP_BLACK, Vector3(0, 2.15, 0), board)
 
 
 func _make_vehicle_visual(is_trike: bool) -> Node3D:
@@ -258,6 +354,9 @@ func _spawn_vehicle() -> void:
 	last_vehicle_pos = pos
 	mode = Mode.RIDE
 	bumps.clear()
+	for s in signs:                    # stand knocked-over signs back up
+		s[1].quaternion = s[2]
+		s[3] = false
 	tag = TAG_NORMAL
 	tag_until_tick = 0
 	bike.position = pos
@@ -318,25 +417,53 @@ func _physics_process(delta: float) -> void:
 	if mode == Mode.RIDE and tick >= tag_until_tick:
 		tag = TAG_NORMAL
 	_send(imu)
+	if mode == Mode.RIDE:
+		_check_signs()
 
 
-func _add_bump(amp_g: float, dur_s: float, pitch_dps: float) -> void:
-	bumps.append([tick, maxi(3, int(dur_s * 100.0)), amp_g, pitch_dps])
+func _check_signs() -> void:
+	# Riding into a sign post: knock it over, and crash (or just stop if barely moving).
+	var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
+	var nose := pos + fwd * (WHEELBASE / 2.0 + 0.2)
+	var reach := 0.7 if trike else 0.4
+	for s in signs:
+		var post: Vector3 = s[0]
+		if s[3] or Vector2(nose.x - post.x, nose.z - post.z).length() > reach:
+			continue
+		if speed < 2.0:
+			speed = 0.0                    # bumped it gently: stop against the post
+			return
+		s[3] = true
+		var axis := Vector3.UP.cross(fwd).normalized()   # tip over in the direction of travel
+		var down: Quaternion = Quaternion(axis, deg_to_rad(80.0)) * s[1].quaternion
+		create_tween().tween_property(s[1], "quaternion", down, 0.35)
+		if trike:
+			_start_collision(false)
+		else:
+			_start_crash()
+		return
+
+
+func _add_bump(amp_g: float, dur_s: float, pitch_dps: float, look := 1.0) -> void:
+	# look: how the body moves on screen (1 = up over a hump, -1 = down into a hole).
+	bumps.append([tick, maxi(3, int(dur_s * 100.0)), amp_g, pitch_dps, look])
 
 
 func _check_features(old_d: float, new_d: float) -> void:
-	# Front wheel, then rear wheel, crossing each pothole / hump exactly once.
+	# Front wheel, then rear wheel, crossing each pothole / hump exactly once, in either
+	# riding direction. cos(yaw) > 0 = heading away from the start.
+	var heading := cos(yaw)
 	for wi in 2:
-		var off: float = WHEELBASE / 2.0 if wi == 0 else -WHEELBASE / 2.0
-		var a := old_d + off
-		var b := new_d + off
+		var off: float = (WHEELBASE / 2.0 if wi == 0 else -WHEELBASE / 2.0) * heading
+		var lo := minf(old_d, new_d) + off
+		var hi := maxf(old_d, new_d) + off
 		for ph in potholes:
-			if a < ph[0] and ph[0] <= b and absf(pos.x - float(ph[1])) < 0.6:
-				_add_bump(clampf(1.0 + 0.3 * speed, 1.5, 7.0), 0.5 / maxf(speed, 1.0), 70.0)
+			if lo < ph[0] and ph[0] <= hi and absf(pos.x - float(ph[1])) < 0.6:
+				_add_bump(clampf(1.0 + 0.3 * speed, 1.5, 7.0), 0.5 / maxf(speed, 1.0), 70.0, -1.0)
 				speed = maxf(speed - 0.3, 0.0)
 				_set_tag(TAG_POTHOLE, 150)
 		for hd in humps:
-			if a < hd and hd <= b:
+			if lo < hd and hd <= hi:
 				_add_bump(clampf(0.07 * speed * speed, 0.4, 7.0),
 						clampf(0.6 / maxf(speed, 1.0), 0.06, 0.25), 30.0)
 				_set_tag(TAG_SPEED_HUMP, 150)
@@ -392,6 +519,7 @@ func _step_ride(dt: float) -> Array:
 	# Active bumps: a half-sine jolt up, then a smaller rebound.
 	var bump_az := 0.0
 	var bump_gy := 0.0
+	var look_az := 0.0                 # on-screen body motion; dips for potholes
 	var keep: Array = []
 	for bm in bumps:
 		var k: int = tick - int(bm[0])
@@ -400,13 +528,16 @@ func _step_ride(dt: float) -> Array:
 			var s := sin(PI * (k + 0.5) / n)
 			bump_az += float(bm[2]) * s
 			bump_gy += float(bm[3]) * s
+			look_az += float(bm[2]) * s * float(bm[4])
 			keep.append(bm)
 		elif k < 2 * n:
 			var s2 := sin(PI * (k - n + 0.5) / n)
 			bump_az -= 0.4 * float(bm[2]) * s2
 			bump_gy -= 0.5 * float(bm[3]) * s2
+			look_az -= 0.4 * float(bm[2]) * s2 * float(bm[4])   # a hole's far edge kicks up
 			keep.append(bm)
 	bumps = keep
+	var shake_from := bump_az
 
 	# Rough stretch: constant shaking plus frequent sharp jolts.
 	if new_d >= ROUGH_START and new_d <= ROUGH_END and speed > 0.5:
@@ -417,8 +548,11 @@ func _step_ride(dt: float) -> Array:
 	if speed > 0.5:
 		bump_az += randfn(0.0, 0.02 + 0.004 * speed)   # ordinary road vibration
 
-	bike.position = pos
-	bike.rotation = Vector3(0, yaw, -deg_to_rad(lean))
+	# Visual only: bounce and pitch with the jolt (the IMU values below are unchanged).
+	var bounce := clampf((look_az + bump_az - shake_from) * 0.04, -0.10, 0.15)
+	var pitch := clampf(bump_gy * 0.12, -8.0, 8.0)
+	bike.position = pos + Vector3(0, bounce, 0)
+	bike.rotation = Vector3(deg_to_rad(pitch), yaw, -deg_to_rad(lean))
 
 	var ax := (speed - prev_speed) / dt / G
 	return [ax, ay, az + bump_az, gx, bump_gy - 15.0 * maxf(decel_g, 0.0), rad_to_deg(yaw_rate), speed, lean]
@@ -475,13 +609,16 @@ func _step_crash(dt: float) -> Array:
 			spd, lean_deg]
 
 
-func _start_collision() -> void:
+func _start_collision(spawn_barrier := true) -> void:
 	if mode != Mode.RIDE or speed < 2.0:
 		return
 	mode = Mode.COLLISION
 	collision_t = 0
 	collision_v0 = speed
 	collision_ticks = rng.randi_range(8, 25)
+	_set_tag(TAG_FRONTAL, 1000000)
+	if not spawn_barrier:              # something real was hit (a sign post)
+		return
 	var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
 	barrier = Node3D.new()
 	add_child(barrier)
@@ -490,7 +627,6 @@ func _start_collision() -> void:
 	_mesh(bm, Color(1.0, 0.45, 0.05), Vector3.ZERO, barrier)
 	barrier.position = pos + fwd * 1.4 + Vector3(0, 0.6, 0)
 	barrier.rotation.y = yaw
-	_set_tag(TAG_FRONTAL, 1000000)
 
 
 func _step_collision(dt: float) -> Array:

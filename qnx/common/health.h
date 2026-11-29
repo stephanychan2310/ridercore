@@ -13,7 +13,7 @@
 
 #include "ipc.h"
 
-enum rc_proc { RC_P_SENSORD = 0, RC_P_CRASHD, RC_P_RECORDER, RC_P_COUNT };
+enum rc_proc { RC_P_SENSORD = 0, RC_P_CRASHD, RC_P_RECORDER, RC_P_CLUSTERD, RC_P_NAVMEDIA, RC_P_COUNT };
 
 #define RC_HEALTH_MAGIC    0x48544C48u /* "HLTH" in memory */
 #define RC_HEALTH_BEAT_MS  100u

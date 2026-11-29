@@ -24,6 +24,9 @@ sim/config.cfg
 # Rides recorded in the sim (F2)
 sim/recordings/
 
+# Node (Tailwind CLI)
+node_modules/
+
 # Python
 __pycache__/
 *.pyc

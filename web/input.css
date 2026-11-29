@@ -1,0 +1,46 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer components {
+  .is-loading .skel {
+    display: inline-block;
+    min-width: 4ch;
+    max-width: 100%;
+    border-radius: 0.375rem;
+    color: transparent !important;
+    background-color: rgb(63 63 70 / 0.7) !important;   /* zinc-700 */
+    user-select: none;
+  }
+  /* Block elements (headings, paragraphs, values) get one bar per line. */
+  .is-loading :is(h2, p, dd).skel { display: block; width: fit-content; }
+  .is-loading .skel-hide { visibility: hidden; }
+  .skel-block { display: none; }
+  .is-loading .skel-block {
+    display: block;
+    background-color: rgb(39 39 42);                     /* zinc-800 */
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .is-loading .skel,
+    .is-loading .skel-block {
+      background-image: linear-gradient(90deg, transparent 0%, rgb(255 255 255 / 0.08) 50%, transparent 100%);
+      background-size: 200% 100%;
+      background-repeat: no-repeat;
+      animation: skel-shimmer 1.4s ease-in-out infinite;
+    }
+  }
+
+  /* Server unreachable: stop the shimmer so the page doesn't pretend to load. */
+  .is-unreachable .skel,
+  .is-unreachable .skel-block { animation: none !important; background-image: none !important; }
+
+  @keyframes skel-shimmer {
+    from { background-position: 150% 0; }
+    to   { background-position: -50% 0; }
+  }
+
+  /* Values dim when the live stream drops, so old numbers never look live. */
+  .is-stale #cluster,
+  .is-stale #drawer { opacity: 0.55; }
+}

@@ -6,7 +6,7 @@
 cd "$(dirname "$0")" || exit 1
 LOGDIR=/data/ridercore            # root-owned, not /tmp
 LOG=$LOGDIR/ridercore.log
-PROCS="sensord crashd recorder"
+PROCS="sensord crashd recorder clusterd navmedia"
 
 need_root() {
     [ "$(id -u)" = "0" ] || { echo "run_all.sh: run as root (su)"; exit 1; }
@@ -32,9 +32,9 @@ start)
     for p in supervisor $PROCS rcctl ringdump; do [ -f "$p" ] && chmod +x "$p"; done
     for p in $PROCS; do slay "$p" >/dev/null 2>&1; done
     sleep 1
-    ./supervisor >> "$LOG" 2>&1 &
+    ./supervisor -c >> "$LOG" 2>&1 &        # -c: dashboard chaos buttons (demo mode)
     sleep 2
-    echo "RiderCore started. Log: $LOG"
+    echo "RiderCore started. Log: $LOG   Dashboard: port 8080"
     "$0" status
     ;;
 stop)
