@@ -3,7 +3,8 @@
  * One poll() loop over non-blocking sockets, so an open stream never blocks a button.
  * Data: crashd GET_STATE (send-up, timed), sensord's ring (read-only), /dev/rider
  * stats, heartbeat page. Chaos actions only in demo mode (-c).
- *   clusterd [-c] [-w webdir] [-p port]      (run as root) */
+ * Listens on 127.0.0.1 unless -b gives another address; from the host, use an SSH tunnel.
+ *   clusterd [-c] [-b addr] [-w webdir] [-p port]      (run as root) */
 #include <arpa/inet.h>
 #include <inttypes.h>
 #include <netinet/in.h>
@@ -17,12 +18,14 @@
 
 #include "health.h"
 #include "rcutil.h"
+#include "webcheck.h"
 
 #define MAX_CLIENTS 16
 #define MAX_SSE     8
 #define REQ_MAX     4096
 #define IDLE_MS     5000u
 #define PUSH_MS     100u
+#define REPLY_MS    1000u                    /* a whole reply must go out within this */
 #define FILE_MAX    (256 * 1024)
 
 typedef struct {
@@ -35,6 +38,7 @@ typedef struct {
 static client_t      g_cl[MAX_CLIENTS];
 static int           g_demo, g_port = RC_DASH_PORT, g_coid = -1, g_have_st;
 static const char   *g_web = RC_WEB_DIR;
+static const char   *g_bind = "127.0.0.1";
 static const ring_t *g_ring;
 static rc_health_t  *g_health;
 static rc_state_t    g_st;
@@ -117,6 +121,11 @@ __attribute__((format(printf, 1, 2))) static void J(const char *fmt, ...)   /* a
     if (k > 0) g_jlen += (size_t)k < room ? (size_t)k : room - 1;
 }
 
+/* JSON-safe values: no NaN/Inf (would break JSON.parse for every viewer), and the crash
+ * log's file name only if plain (the path comes from a SEAL_DONE message, so untrusted). */
+static double fin(double x) { return rc_finite(x); }
+static const char *safe_file(const rc_state_t *s) { return s->sealed ? rc_safe_filename(s->path, sizeof s->path) : ""; }
+
 static size_t build_json(uint64_t now)
 {
     g_jlen = 0;
@@ -130,15 +139,14 @@ static size_t build_json(uint64_t now)
         }
     }
     const rc_state_t *s = &g_st;
-    const char *file = strrchr(s->path, '/');
     J("{\"crashd\":%s,\"demo\":%s,\"speed_kmh\":%.1f,\"lean\":%.1f,", g_have_st ? "true" : "false",
-        g_demo ? "true" : "false", (double)speed, (double)lean);
+        g_demo ? "true" : "false", fin(speed), fin(lean));
     J("\"state\":\"%s\",\"kind\":\"%s\",\"countdown\":%d,\"severity\":%d,\"peak_g\":%.1f,\"crash_kmh\":%.0f,"
       "\"crash_lean\":%.0f,\"lat\":%.5f,\"lon\":%.5f,",
-        g_have_st ? state_str(s->state) : "UNKNOWN", kind_str(s->kind), s->countdown_s, s->severity, (double)s->peak_g,
-        (double)s->pre_speed_mps * 3.6, (double)s->max_lean_deg, s->lat_e7 / 1e7, s->lon_e7 / 1e7);
+        g_have_st ? state_str(s->state) : "UNKNOWN", kind_str(s->kind), s->countdown_s, s->severity, fin(s->peak_g),
+        fin(s->pre_speed_mps * 3.6), fin(s->max_lean_deg), s->lat_e7 / 1e7, s->lon_e7 / 1e7);
     J("\"sealed\":%s,\"records\":%u,\"file\":\"%s\",\"anchor\":\"", s->sealed ? "true" : "false", s->sealed_records,
-        s->sealed && file ? file + 1 : "");
+        safe_file(s));
     for (int i = 0; i < 8 && s->sealed; i++) J("%02x", s->head[i]);
     J("\",\"sensor_lost\":%s,\"p50\":%u,\"p95\":%u,\"p99\":%u,\"max\":%u,", (!g_have_st || s->sensor_lost) ? "true" : "false",
         s->lat_p50_us, s->lat_p95_us, s->lat_p99_us, s->lat_max_us);
@@ -163,29 +171,38 @@ static void close_client(client_t *c)
     c->len = 0;
 }
 
-static void send_all(int fd, const char *p, size_t n)   /* small replies: blocking, max 1 s */
+/* Blocking send with ONE deadline for the whole reply: the timeout is recomputed before
+ * every send(), so a client that reads a byte at a time can't hold the loop past it.
+ * Returns 0 once everything is sent, -1 on error or deadline. */
+static int send_all(int fd, const char *p, size_t n, uint64_t deadline_ms)
 {
-    int fl = fcntl(fd, F_GETFL);
-    struct timeval tv = {1, 0};
+    int fl = fcntl(fd, F_GETFL), rc = 0;
     fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     while (n > 0) {
+        uint64_t now = rc_now_ms();
+        if (now >= deadline_ms) { rc = -1; break; }
+        uint64_t left = deadline_ms - now;                  /* >= 1 ms here: a zero timeval would mean "forever" */
+        struct timeval tv = {(time_t)(left / 1000u), (suseconds_t)((left % 1000u) * 1000u)};
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
         ssize_t w = send(fd, p, n, 0);
-        if (w <= 0) break;
+        if (w <= 0) { rc = -1; break; }
         p += w;
         n -= (size_t)w;
     }
     fcntl(fd, F_SETFL, fl);
+    return rc;
 }
 
 static void respond(client_t *c, int code, const char *reason, const char *ctype, const char *body, size_t len)
 {
-    char hdr[256];
+    char hdr[512];
     int h = snprintf(hdr, sizeof hdr,
         "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\n"
-        "X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n", code, reason, ctype, len);
-    send_all(c->fd, hdr, (size_t)h);
-    if (len) send_all(c->fd, body, len);
+        "X-Content-Type-Options: nosniff\r\nContent-Security-Policy: frame-ancestors 'none'\r\n"
+        "X-Frame-Options: DENY\r\nConnection: close\r\n\r\n", code, reason, ctype, len);
+    if (h < 0 || (size_t)h >= sizeof hdr) { close_client(c); return; }   /* a cut header is a corrupt reply */
+    uint64_t deadline = rc_now_ms() + REPLY_MS;
+    if (send_all(c->fd, hdr, (size_t)h, deadline) == 0 && len) send_all(c->fd, body, len, deadline);
     close_client(c);
 }
 
@@ -197,11 +214,16 @@ static void respond_json(client_t *c, int code, const char *reason, const char *
 static void serve_file(client_t *c, const char *name, const char *ctype)   /* name is a fixed literal */
 {
     char path[512];
-    snprintf(path, sizeof path, "%s/%s", g_web, name);
+    int pl = snprintf(path, sizeof path, "%s/%s", g_web, name);
+    if (pl < 0 || (size_t)pl >= sizeof path) { respond_json(c, 500, "Server Error", "{\"error\":\"web path too long\"}"); return; }
     FILE *f = fopen(path, "rb");
     if (!f) { respond_json(c, 404, "Not Found", "{\"error\":\"file missing on target\"}"); return; }
     size_t n = fread(g_file, 1, sizeof g_file, f);
+    int too_big = n == sizeof g_file && fgetc(f) != EOF;      /* never serve half a file */
+    int read_err = ferror(f);                                  /* ...or a short read */
     fclose(f);
+    if (read_err) { respond_json(c, 500, "Server Error", "{\"error\":\"file read error\"}"); return; }
+    if (too_big) { respond_json(c, 500, "Server Error", "{\"error\":\"file too large\"}"); return; }
     respond(c, 200, "OK", ctype, g_file, n);
 }
 
@@ -219,11 +241,21 @@ static void push_one(client_t *c, size_t jlen)
     if (send(c->fd, msg, (size_t)n, 0) != n) close_client(c);   /* slow or gone: browser reconnects */
 }
 
+/* A PID from the heartbeat page, but only while that process is still beating. This
+ * mitigates stale-PID kills: a PID left by a process that died may have been reused. */
+static int32_t live_pid(int proc)
+{
+    if (!g_health) return 0;
+    int32_t pid = atomic_load(&g_health->pid[proc]);
+    if (pid <= 0 || pid != g_last_pid[proc] || rc_now_ms() - g_beat_ms[proc] >= RC_HEALTH_STALL_MS) return 0;
+    return pid;
+}
+
 static void chaos(client_t *c, const char *action)
 {
     if (!g_demo) { respond_json(c, 403, "Forbidden", "{\"error\":\"chaos actions need demo mode (-c)\"}"); return; }
-    int32_t nav = g_health ? atomic_load(&g_health->pid[RC_P_NAVMEDIA]) : 0;
-    int32_t crd = g_health ? atomic_load(&g_health->pid[RC_P_CRASHD]) : 0;
+    int32_t nav = live_pid(RC_P_NAVMEDIA);
+    int32_t crd = live_pid(RC_P_CRASHD);
     if (!strcmp(action, "kill-nav") && nav > 0) {
         kill(nav, SIGKILL);
         respond_json(c, 200, "OK", "{\"ok\":true,\"msg\":\"navigation/music killed\"}");
@@ -248,39 +280,47 @@ static void chaos(client_t *c, const char *action)
     }
 }
 
-/* POSTs must carry "X-RiderCore:". Browsers won't let another site add a custom header
- * without a CORS preflight we never approve, so other tabs can't cancel calls or run chaos. */
-static int has_rc_header(const char *req)
-{
-    const char *end = strstr(req, "\r\n\r\n");
-    for (const char *p = strstr(req, "\r\n"); p && p < end; p = strstr(p + 2, "\r\n"))
-        if (!strncasecmp(p + 2, "X-RiderCore:", 12)) return 1;
-    return 0;
-}
-
 static void handle_request(client_t *c, uint64_t now)
 {
     char method[8], path[128];
     if (sscanf(c->buf, "%7s %127s", method, path) != 2) { respond_json(c, 400, "Bad Request", "{\"error\":\"bad request\"}"); return; }
+    /* Host must be localhost or an IP literal: a DNS-rebinding page arrives under its own name. */
+    if (!rc_host_ok(c->buf)) { respond_json(c, 403, "Forbidden", "{\"error\":\"bad Host header\"}"); return; }
     char *q = strchr(path, '?');
     if (q) *q = '\0';
     int get = !strcmp(method, "GET"), post = !strcmp(method, "POST");
-    if (post && !has_rc_header(c->buf)) { respond_json(c, 403, "Forbidden", "{\"error\":\"missing X-RiderCore header\"}"); return; }
+    /* POSTs need "X-RiderCore:". Other sites can't add a custom header without a CORS
+     * preflight we never approve, so other tabs can't cancel calls or run chaos. */
+    if (post && !rc_has_header(c->buf, "X-RiderCore:")) { respond_json(c, 403, "Forbidden", "{\"error\":\"missing X-RiderCore header\"}"); return; }
 
     if (get && !strcmp(path, "/"))          serve_file(c, "index.html", "text/html; charset=utf-8");
     else if (get && !strcmp(path, "/app.js"))    serve_file(c, "app.js", "text/javascript; charset=utf-8");
     else if (get && !strcmp(path, "/style.css")) serve_file(c, "style.css", "text/css; charset=utf-8");
     else if (get && !strcmp(path, "/events")) {
-        if (sse_count() >= MAX_SSE) { respond_json(c, 503, "Busy", "{\"error\":\"too many viewers\"}"); return; }
-        static const char hdr[] = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n" "Connection: keep-alive\r\n\r\n";
-        send_all(c->fd, hdr, sizeof hdr - 1);
+        if (sse_count() >= MAX_SSE) {                    /* full: drop the oldest stream, not the newcomer, */
+            client_t *old = NULL;                        /* so parked connections can't lock a viewer out */
+            for (int i = 0; i < MAX_CLIENTS; i++)
+                if (g_cl[i].fd != -1 && g_cl[i].sse && (!old || g_cl[i].since_ms < old->since_ms)) old = &g_cl[i];
+            if (old) close_client(old);
+        }
+        static const char hdr[] = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n"
+            "X-Content-Type-Options: nosniff\r\nContent-Security-Policy: frame-ancestors 'none'\r\n"
+            "Connection: keep-alive\r\n\r\n";
+        if (send_all(c->fd, hdr, sizeof hdr - 1, rc_now_ms() + REPLY_MS) != 0) { close_client(c); return; }
         c->sse = 1;
         c->since_ms = now;
         push_one(c, build_json(now));
     } else if (post && !strcmp(path, "/api/cancel")) {
         rc_msg_simple_t m = {{.type = RC_MSG_CANCEL}};
         rc_reply_t r = {0};
-        if (g_coid == -1 || rc_send_timed(g_coid, &m, sizeof m, &r, sizeof r) == -1)
+        int sent = -1;
+        for (int attempt = 0; attempt < 2 && sent == -1; attempt++) {   /* crashd may have restarted: reconnect once */
+            if (g_coid == -1) g_coid = name_open(RC_CRASHD_NAME, 0);
+            if (g_coid == -1) break;
+            sent = rc_send_timed(g_coid, &m, sizeof m, &r, sizeof r);
+            if (sent == -1) { name_close(g_coid); g_coid = -1; }
+        }
+        if (sent == -1)
             respond_json(c, 503, "Unavailable", "{\"ok\":false,\"msg\":\"crashd not reachable\"}");
         else if (r.status == EOK)
             respond_json(c, 200, "OK", "{\"ok\":true,\"msg\":\"I'M OK sent: emergency call cancelled\"}");
@@ -297,13 +337,17 @@ static void handle_request(client_t *c, uint64_t now)
 
 static void on_readable(client_t *c, uint64_t now)
 {
-    if (c->sse) {                                    /* streams send nothing; data or EOF = gone */
+    if (c->sse) {                                    /* a stream client sends nothing we use: drain it, EOF = gone */
         char tmp[64];
         if (recv(c->fd, tmp, sizeof tmp, 0) <= 0) close_client(c);
         return;
     }
     ssize_t n = recv(c->fd, c->buf + c->len, sizeof c->buf - 1 - c->len, 0);
     if (n <= 0) { close_client(c); return; }
+    if (memchr(c->buf + c->len, '\0', (size_t)n)) {    /* would hide the end of the request from strstr */
+        respond_json(c, 400, "Bad Request", "{\"error\":\"bad request\"}");
+        return;
+    }
     c->len += (size_t)n;
     c->buf[c->len] = '\0';
     if (strstr(c->buf, "\r\n\r\n")) handle_request(c, now);
@@ -314,12 +358,13 @@ static void on_readable(client_t *c, uint64_t now)
 int main(int argc, char **argv)
 {
     int opt;
-    while ((opt = getopt(argc, argv, "cw:p:")) != -1) {
+    while ((opt = getopt(argc, argv, "cb:w:p:")) != -1) {
         switch (opt) {
         case 'c': g_demo = 1; break;
+        case 'b': g_bind = optarg; break;
         case 'w': g_web = optarg; break;
         case 'p': g_port = rc_parse_int("clusterd", optarg, 1, 65535, "port"); break;
-        default:  fprintf(stderr, "usage: clusterd [-c] [-w webdir] [-p port]\n"); return 2;
+        default:  fprintf(stderr, "usage: clusterd [-c] [-b addr] [-w webdir] [-p port]\n"); return 2;
         }
     }
     signal(SIGPIPE, SIG_IGN);
@@ -336,11 +381,14 @@ int main(int argc, char **argv)
     memset(&a, 0, sizeof a);
     a.sin_family = AF_INET;
     a.sin_port = htons((uint16_t)g_port);
-    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (inet_pton(AF_INET, g_bind, &a.sin_addr) != 1) {
+        fprintf(stderr, "clusterd: -b needs an IPv4 address, e.g. 127.0.0.1\n");
+        return 2;
+    }
     if (bind(ls, (struct sockaddr *)&a, sizeof a) == -1) rc_die("clusterd", "bind");
     if (listen(ls, 16) == -1) rc_die("clusterd", "listen");
     fcntl(ls, F_SETFL, fcntl(ls, F_GETFL) | O_NONBLOCK);
-    printf("clusterd: dashboard on port %d | web files %s | chaos %s | %s %d\n", g_port, g_web,
+    printf("clusterd: dashboard on %s:%d | web files %s | chaos %s | %s %d\n", g_bind, g_port, g_web,
         g_demo ? "ON (demo mode)" : "off", prio_ok ? "SCHED_RR" : "default priority", RC_PRIO_CLUSTERD);
 
     uint64_t next_push = rc_now_ms();
@@ -358,10 +406,14 @@ int main(int argc, char **argv)
             }
         uint64_t now = rc_now_ms();
         int wait = next_push > now ? (int)(next_push - now) : 0;
-        if (poll(pfd, (nfds_t)n, wait) == -1 && errno != EINTR) rc_die("clusterd", "poll");
+        int pr = poll(pfd, (nfds_t)n, wait);
+        if (pr == -1) {
+            if (errno == EINTR) continue;                /* revents weren't filled in: don't read them */
+            rc_die("clusterd", "poll");
+        }
         now = rc_now_ms();
 
-        for (int k = 0; k < n; k++) {
+        for (int k = 0; pr > 0 && k < n; k++) {        /* pr == 0: timeout, nothing to read */
             if (!(pfd[k].revents & (POLLIN | POLLHUP | POLLERR))) continue;
             if (map[k] == -1) {
                 int fd;

@@ -347,7 +347,7 @@ static run_result_t run_detector(const rider_sample_t *rows, int n, int scramble
     det_init(&d, NULL);
     run_result_t res;
     memset(&res, 0, sizeof res);
-    res.signature = 1469598103934665603ull;
+    res.signature = UINT64_C(1469598103934665603);
     uint32_t lcg = 12345u;
     for (int i = 0; i < n; i++) {
         rider_sample_t s = rows[i];
@@ -356,7 +356,7 @@ static run_result_t run_detector(const rider_sample_t *rows, int n, int scramble
             s.flags = (uint16_t)(lcg >> 16);
         }
         det_event_t ev = det_step(&d, &s, (uint64_t)i);
-        if (ev != DET_EV_NONE) res.signature = (res.signature ^ ((uint64_t)ev << 32 | (uint64_t)i)) * 1099511628211ull;
+        if (ev != DET_EV_NONE) res.signature = (res.signature ^ ((uint64_t)ev << 32 | (uint64_t)i)) * UINT64_C(1099511628211);
         if (ev == DET_EV_IMPACT) res.impacts++;
         if (ev == DET_EV_DROP) res.drops++;
         if (ev == DET_EV_BORDERLINE) res.borderline++;
@@ -390,8 +390,9 @@ static void test_scenarios(const char *dir)
     };
     enum { NS = 8 };
     int runs[NS] = {0}, alarms[NS] = {0}, impacts[NS] = {0};
-    uint64_t delays[512];
-    int nd = 0;
+    enum { MAX_DELAYS = 8192 };              /* room for --per-scenario up to 4096 */
+    static uint64_t delays[MAX_DELAYS];
+    int nd = 0, nconfirmed = 0;
     char file[256], scen[64];
 
     while (fscanf(m, "%255s %63s", file, scen) == 2) {
@@ -417,7 +418,10 @@ static void test_scenarios(const char *dir)
                 file, r.confirmed, r.borderline, r.impacts);
             CHECK(r.kind == (is_fall ? DET_KIND_FALL : DET_KIND_COLLISION),
                 "%s: wrong kind %d", file, (int)r.kind);
-            if (r.confirmed && nd < 512) delays[nd++] = r.confirm_delay_us;
+            if (r.confirmed) {
+                nconfirmed++;
+                if (nd < MAX_DELAYS) delays[nd++] = r.confirm_delay_us;
+            }
         } else {
             CHECK(!alarmed, "%s: FALSE ALARM on %s (confirmed=%d borderline=%d)", file, scen, r.confirmed, r.borderline);
         }
@@ -431,6 +435,8 @@ static void test_scenarios(const char *dir)
         qsort(delays, (size_t)nd, sizeof delays[0], cmp_u64);
         printf("  confirmation delay (last impact -> CONFIRMED): median %.2f s, p95 %.2f s, max %.2f s\n",
             (double)delays[nd / 2] / 1e6, (double)delays[(nd * 95) / 100] / 1e6, (double)delays[nd - 1] / 1e6);
+        if (nd < nconfirmed)
+            printf("  (delay stats cover the first %d of %d confirmed crashes)\n", nd, nconfirmed);
     }
 }
 

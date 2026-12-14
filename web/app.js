@@ -102,7 +102,7 @@ function finishLoading() {
 setTimeout(() => {
   if (loaded) return;
   $("stale").querySelector("strong").textContent = "Can't reach RiderCore.";
-  setText("stale-text", "Check that run_all.sh is running on the QNX VM. Still trying…");
+  setText("stale-text", "Check that RiderCore is running on the QNX VM and the SSH tunnel is open. Still trying…");
   show("stale", true);
   document.body.classList.add("is-unreachable");
   setLink("down", "Not connected");
@@ -298,10 +298,11 @@ function renderEngineering(s) {
   if (sig !== renderEngineering.sig) { renderEngineering.sig = sig; renderProcs(s.procs); }
 
   show("demo-badge", s.demo);
-  document.querySelectorAll(".chaos").forEach((b) => (b.disabled = !s.demo));
+  // A button stays off while its own request is in flight, or a fast double-click could fire it twice.
+  document.querySelectorAll(".chaos").forEach((b) => (b.disabled = !s.demo || b.dataset.busy === "1"));
   setText("chaos-note", s.demo
     ? "Break things on purpose and watch safety keep running."
-    : "Fault tests are off. Start RiderCore with run_all.sh to turn on demo mode.");
+    : "Fault tests are off. Start RiderCore with ./run_all.sh demo to turn them on.");
 
   p99s.push(s.crashd ? s.p99 : 0);
   if (p99s.length > HISTORY) p99s.shift();
@@ -439,11 +440,17 @@ const CHAOS_DONE = {
 
 document.querySelectorAll(".chaos").forEach((b) =>
   b.addEventListener("click", async () => {
+    if (b.dataset.busy === "1") return;
+    b.dataset.busy = "1";
     b.disabled = true;
     setText("chaos-msg", "Running…");
-    const r = await post("/api/chaos/" + b.dataset.chaos);
-    setText("chaos-msg", r.ok ? CHAOS_DONE[b.dataset.chaos] || r.msg : `Didn't run: ${r.msg}`);
-    b.disabled = false;
+    try {
+      const r = await post("/api/chaos/" + b.dataset.chaos);
+      setText("chaos-msg", r.ok ? CHAOS_DONE[b.dataset.chaos] || r.msg : `Didn't run: ${r.msg}`);
+    } finally {
+      delete b.dataset.busy;
+      b.disabled = false;   // the next update turns it off again if demo mode is off
+    }
   }));
 
 // Remember whether the engineering drawer is open (demo runs reload often).

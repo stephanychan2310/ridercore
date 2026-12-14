@@ -25,7 +25,7 @@ ringdump/build/ringdump: ringdump/ringdump.c $(CORE) $(HDRS)
 	mkdir -p $(@D)
 	$(CC) $(CFLAGS) -o $@ $< $(CORE) -lm
 
-crashd/build/crashd: crashd/crashd.c ../core/detector.c ../core/ecall.c $(CORE) $(HDRS)
+crashd/build/crashd: crashd/crashd.c ../core/detector.c ../core/ecall.c ../core/detector.h ../core/ecall.h $(CORE) $(HDRS)
 	mkdir -p $(@D)
 	$(CC) $(CFLAGS) -o $@ $< ../core/detector.c ../core/ecall.c $(CORE) -lm
 
@@ -33,7 +33,7 @@ rcctl/build/rcctl: rcctl/rcctl.c $(HDRS)
 	mkdir -p $(@D)
 	$(CC) $(CFLAGS) -o $@ $<
 
-recorder/build/recorder: recorder/recorder.c $(CRYPTO) $(CORE) $(HDRS)
+recorder/build/recorder: recorder/recorder.c $(CRYPTO) ../core/hashchain.h ../core/hmac.h ../core/sha256.h $(CORE) $(HDRS)
 	mkdir -p $(@D)
 	$(CC) $(CFLAGS) -o $@ $< $(CRYPTO) $(CORE)
 
@@ -41,9 +41,9 @@ supervisor/build/supervisor: supervisor/supervisor.c $(HDRS)
 	mkdir -p $(@D)
 	$(CC) $(CFLAGS) -o $@ $<
 
-clusterd/build/clusterd: clusterd/clusterd.c $(CORE) $(HDRS)
+clusterd/build/clusterd: clusterd/clusterd.c clusterd/webcheck.c clusterd/webcheck.h $(CORE) $(HDRS)
 	mkdir -p $(@D)
-	$(CC) $(CFLAGS) -o $@ $< $(CORE) -lsocket
+	$(CC) $(CFLAGS) -o $@ $< clusterd/webcheck.c $(CORE) -lsocket
 
 navmedia/build/navmedia: navmedia/navmedia.c $(HDRS)
 	mkdir -p $(@D)

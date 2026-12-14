@@ -143,6 +143,12 @@ def cmd_dump(a):
     if not h:
         sys.exit("not an RCL file")
     print(f"RCL v{h['version']}  records={h['count']}  impact_seq={h['impact_seq']}")
+    if h["magic"] != RCL_MAGIC or h["version"] != RCL_VERSION or h["rec_size"] != REC_SIZE:
+        print("chain: BAD_HEADER - not an RCL v1 file")
+        return 1
+    if len(buf) != HDR_SIZE + h["count"] * REC_SIZE:      # check before reading records
+        print(f"chain: BAD_LENGTH - expected {HDR_SIZE + h['count'] * REC_SIZE} bytes, got {len(buf)}")
+        return 1
     step = max(1, h["count"] // a.lines)
     for i in range(0, h["count"], step):
         off = HDR_SIZE + i * REC_SIZE
@@ -170,11 +176,24 @@ def cmd_tamper(a):
 
 
 def cmd_forge(a):
-    key = a.forge_key_text.encode() if a.forge_key_text else TEST_KEY
+    # No --forge-key-text: simulate a stolen real key, taken from the usual key options.
+    key = a.forge_key_text.encode() if a.forge_key_text else load_key(a)
     out = reseal(edit_field(read(a.src), a.record, a.field, a.value), key)
     write(a.dst, out)
-    print(f"resealed whole chain with {'an attacker key' if a.forge_key_text else 'the REAL test key'}")
+    print(f"resealed whole chain with {'an attacker key' if a.forge_key_text else 'the REAL key (stolen)'}")
     return 0
+
+
+def float32_value(text):
+    """argparse type: a finite number that fits a float32 field (else a clean CLI error)."""
+    try:
+        v = float(text)
+        struct.pack("<f", v)
+    except (ValueError, OverflowError, struct.error):
+        raise argparse.ArgumentTypeError(f"not a float32 value: {text!r}")
+    if v != v or v in (float("inf"), float("-inf")):
+        raise argparse.ArgumentTypeError(f"must be finite: {text!r}")
+    return v
 
 
 def add_key_args(p):
@@ -206,7 +225,7 @@ def main():
     t.add_argument("dst")
     t.add_argument("--record", type=int, default=0)
     t.add_argument("--field", choices=sorted(FIELD_OFFSETS))
-    t.add_argument("--value", type=float, default=0.0)
+    t.add_argument("--value", type=float32_value, default=0.0)
     t.add_argument("--offset", type=int, help="flip one bit at this byte instead")
     t.set_defaults(fn=cmd_tamper)
 
@@ -215,8 +234,9 @@ def main():
     f.add_argument("dst")
     f.add_argument("--record", type=int, required=True)
     f.add_argument("--field", choices=sorted(FIELD_OFFSETS), required=True)
-    f.add_argument("--value", type=float, required=True)
+    f.add_argument("--value", type=float32_value, required=True)
     f.add_argument("--forge-key-text", help="attacker's key; omit to simulate a stolen real key")
+    add_key_args(f)                                    # the "stolen" key, when --forge-key-text is omitted
     f.set_defaults(fn=cmd_forge)
 
     a = ap.parse_args()

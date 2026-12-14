@@ -307,6 +307,8 @@ def cmd_send(a):
             for item in a.items:
                 rows = read_csv(item) if item.endswith(".csv") else gen_run(item, rng, a.randomize)
                 print(f"  -> {item}: {len(rows)} samples")
+                if not rows:
+                    continue                                # empty CSV: nothing to send
                 start = time.perf_counter()
                 first_ts = rows[0]["ts_us"]
                 for r in rows:
@@ -330,6 +332,13 @@ def cmd_send(a):
     except KeyboardInterrupt:
         pass
     print(f"sent {sent} packets")
+
+
+def positive_float(text):
+    v = float(text)
+    if not v > 0 or math.isinf(v):     # also rejects NaN
+        raise argparse.ArgumentTypeError(f"must be a number above 0, got {text}")
+    return v
 
 
 def main():
@@ -358,7 +367,7 @@ def main():
     s.add_argument("--randomize", action="store_true")
     s.add_argument("--loop", action="store_true")
     s.add_argument("--blind", action="store_true", help="zero the ground-truth flags field")
-    s.add_argument("--speed", type=float, default=1.0, help="playback speed multiplier")
+    s.add_argument("--speed", type=positive_float, default=1.0, help="playback speed multiplier (> 0)")
     s.add_argument("--gap", type=float, default=1.0, help="seconds of silence between runs")
     s.set_defaults(fn=cmd_send)
 

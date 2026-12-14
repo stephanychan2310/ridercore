@@ -60,7 +60,11 @@ int main(int argc, char **argv)
     addr.sin_port = htons((uint16_t)port);
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
     if (bind(fd, (struct sockaddr *)&addr, sizeof addr) < 0) { perror("bind"); return 1; }
-    signal(SIGINT, on_sigint);
+    struct sigaction sa;                    /* no SA_RESTART: Ctrl+C must interrupt an idle recv() */
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_sigint;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT, &sa, NULL);
 
     const double cps = cycles_per_sec();
     printf("listening on UDP port %d. Ctrl+C to stop.\n", port);

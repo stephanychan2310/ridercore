@@ -14,8 +14,6 @@
 #include "health.h"
 #include "rcutil.h"
 
-extern char **environ;
-
 #define TICK_MS        100u
 #define GRACE_MS       3000u
 #define QUICK_DEATH_MS 10000u

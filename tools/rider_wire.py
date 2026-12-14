@@ -24,9 +24,11 @@ FIELD_OFFSETS = {"ax": 24, "ay": 28, "az": 32, "gx": 36, "gy": 40, "gz": 44,
 
 
 def pack(row: dict) -> bytes:
+    # CSV rows call the timestamp ts_us; unpack() returns sim_ts_us. Accept both, so pack(unpack(x)) works.
+    ts_us = row["ts_us"] if "ts_us" in row else row["sim_ts_us"]
     return struct.pack(
         RIDER_FMT, RIDER_MAGIC, RIDER_PROTO_VER, int(row.get("flags", 0)) & 0xFFFF,
-        int(row["seq"]) & 0xFFFFFFFF, 0, int(row["ts_us"]),
+        int(row["seq"]) & 0xFFFFFFFF, 0, int(ts_us),
         float(row["ax"]), float(row["ay"]), float(row["az"]),
         float(row["gx"]), float(row["gy"]), float(row["gz"]),
         float(row["speed_mps"]), float(row["lean_deg"]),

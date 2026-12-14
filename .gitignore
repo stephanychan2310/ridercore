@@ -8,6 +8,7 @@ qnx/**/build/
 # Generated test data and sealed logs
 tests/data/
 tests/out/
+tests/heldout/
 *.rcl
 
 # Secrets: device HMAC key, QNX licence files

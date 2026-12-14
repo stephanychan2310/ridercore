@@ -30,7 +30,7 @@ echo [6/9] recorder
 echo [7/9] supervisor
 %CC% %CFLAGS% -o supervisor\build\supervisor supervisor\supervisor.c || goto :fail
 echo [8/9] clusterd
-%CC% %CFLAGS% -o clusterd\build\clusterd clusterd\clusterd.c ..\core\ring.c -lsocket || goto :fail
+%CC% %CFLAGS% -o clusterd\build\clusterd clusterd\clusterd.c clusterd\webcheck.c ..\core\ring.c -lsocket || goto :fail
 echo [9/9] navmedia
 %CC% %CFLAGS% -o navmedia\build\navmedia navmedia\navmedia.c || goto :fail
 

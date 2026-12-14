@@ -66,6 +66,10 @@ var signs: Array = []                # [post position, node, upright rotation, k
 var collision_t := 0
 var collision_v0 := 0.0
 var collision_ticks := 15
+var collision_travel := 0.0
+var collision_stop := INF
+const TRIKE_FRONT := 1.2             # m from the e-trike's centre to its headlight
+const TRIKE_BARRIER_AT := 1.6        # X barrier distance for the e-trike (its nose is longer)
 
 var bike: Node3D
 var rb: RigidBody3D
@@ -275,7 +279,21 @@ func _build_warning_sign(d: float, dir: float) -> void:
 	board.position = Vector3(dir * (ROAD_W / 2.0 + 1.0), 0, -d)
 	board.rotation_degrees = Vector3(0, 0 if dir > 0 else 180, 0)
 	add_child(board)
-	signs.append([board.position, board, board.quaternion, false])
+	# Solid, slippery post, so a tumbling bike bounces off it instead of passing through.
+	var body := StaticBody3D.new()
+	var slick := PhysicsMaterial.new()
+	slick.friction = 0.0
+	slick.bounce = 0.1
+	body.physics_material_override = slick
+	var cs := CollisionShape3D.new()
+	var shape := CylinderShape3D.new()
+	shape.radius = 0.08
+	shape.height = 2.0
+	cs.shape = shape
+	cs.position = Vector3(0, 1.0, 0)
+	body.add_child(cs)
+	board.add_child(body)
+	signs.append([board.position, board, board.quaternion, false, cs])
 	var post := CylinderMesh.new()
 	post.top_radius = 0.04
 	post.bottom_radius = 0.04
@@ -294,6 +312,99 @@ func _build_warning_sign(d: float, dir: float) -> void:
 	_mesh(mark, BUMP_BLACK, Vector3(0, 2.15, 0), board)
 
 
+func _glow(mi: MeshInstance3D, c: Color, energy: float) -> void:
+	var m := mi.material_override as StandardMaterial3D
+	m.emission_enabled = true
+	m.emission = c
+	m.emission_energy_multiplier = energy
+
+
+func _build_trike(v: Node3D, wheel: CylinderMesh) -> void:
+	# Philippine-style e-trike: open frame, canopy on four posts, driver up front and a
+	# passenger bench behind. Looks only: the crash body and detection are unchanged.
+	var teal := Color(0.17, 0.55, 0.53)
+	var dark := Color(0.14, 0.15, 0.17)
+	var metal := Color(0.58, 0.6, 0.63)
+	var cushion := Color(0.55, 0.32, 0.22)
+
+	var deck := BoxMesh.new()                         # floor pan
+	deck.size = Vector3(1.15, 0.1, 2.0)
+	_mesh(deck, dark, Vector3(0, 0.5, 0.0), v)
+	var skirt := BoxMesh.new()                        # low side panels, clear of the rear wheels
+	skirt.size = Vector3(0.06, 0.36, 0.9)
+	for sx in [-0.6, 0.6]:
+		_mesh(skirt, teal, Vector3(sx, 0.72, 0.0), v)
+	var fender := BoxMesh.new()
+	fender.size = Vector3(0.18, 0.05, 0.75)
+	for fx in [-0.6, 0.6]:
+		_mesh(fender, teal, Vector3(fx, 0.71, 0.8), v)
+
+	var nose := BoxMesh.new()                         # front cowl with the headlight
+	nose.size = Vector3(0.62, 0.7, 0.4)
+	_mesh(nose, teal, Vector3(0, 0.9, -0.95), v)
+	var lamp := CylinderMesh.new()
+	lamp.top_radius = 0.1
+	lamp.bottom_radius = 0.1
+	lamp.height = 0.05
+	var lm := _mesh(lamp, Color(1.0, 0.95, 0.8), Vector3(0, 1.02, -1.16), v)
+	lm.rotation_degrees = Vector3(90, 0, 0)
+	_glow(lm, Color(1.0, 0.9, 0.65), 1.5)
+	var tail := BoxMesh.new()
+	tail.size = Vector3(0.14, 0.07, 0.03)
+	for tx in [-0.45, 0.45]:
+		_glow(_mesh(tail, Color(0.8, 0.1, 0.1), Vector3(tx, 0.62, 1.02), v), Color(0.9, 0.1, 0.1), 1.0)
+
+	var fork := BoxMesh.new()
+	fork.size = Vector3(0.07, 0.75, 0.07)
+	_mesh(fork, metal, Vector3(0, 0.62, -1.0), v)
+	var bar := BoxMesh.new()
+	bar.size = Vector3(0.7, 0.05, 0.05)
+	_mesh(bar, dark, Vector3(0, 1.3, -0.8), v)
+
+	var seat := BoxMesh.new()                         # driver: same rider colours as the motorcycle
+	seat.size = Vector3(0.45, 0.12, 0.4)
+	_mesh(seat, dark, Vector3(0, 0.72, -0.35), v)
+	var torso := CapsuleMesh.new()
+	torso.radius = 0.22
+	torso.height = 0.85
+	_mesh(torso, Color(0.15, 0.25, 0.6), Vector3(0, 1.18, -0.38), v)
+	var legs := BoxMesh.new()
+	legs.size = Vector3(0.36, 0.16, 0.45)
+	_mesh(legs, Color(0.12, 0.12, 0.15), Vector3(0, 0.84, -0.6), v)
+	var helmet := SphereMesh.new()
+	helmet.radius = 0.17
+	helmet.height = 0.34
+	_mesh(helmet, Color(0.95, 0.95, 0.95), Vector3(0, 1.72, -0.42), v)
+
+	var bench := BoxMesh.new()                        # passenger bench and backrest
+	bench.size = Vector3(1.05, 0.14, 0.55)
+	_mesh(bench, cushion, Vector3(0, 0.86, 0.45), v)
+	var back := BoxMesh.new()
+	back.size = Vector3(1.05, 0.5, 0.1)
+	_mesh(back, cushion, Vector3(0, 1.15, 0.78), v)
+
+	var post := CylinderMesh.new()                    # canopy on four slim posts
+	post.top_radius = 0.03
+	post.bottom_radius = 0.03
+	post.height = 1.45
+	for pz in [-0.75, 0.85]:
+		for px in [-0.58, 0.58]:
+			_mesh(post, metal, Vector3(px, 1.25, pz), v)
+	var roof := BoxMesh.new()
+	roof.size = Vector3(1.35, 0.07, 2.05)
+	_mesh(roof, Color(0.23, 0.43, 0.31), Vector3(0, 1.98, 0.05), v)
+
+	var hub := CylinderMesh.new()
+	hub.top_radius = 0.13
+	hub.bottom_radius = 0.13
+	hub.height = 0.14
+	for p in [Vector3(0, 0.33, -1.0), Vector3(-0.6, 0.33, 0.8), Vector3(0.6, 0.33, 0.8)]:
+		var w := _mesh(wheel, Color(0.06, 0.06, 0.07), p, v)
+		w.rotation_degrees = Vector3(0, 0, 90)
+		var h := _mesh(hub, metal, p, v)
+		h.rotation_degrees = Vector3(0, 0, 90)
+
+
 func _make_vehicle_visual(is_trike: bool) -> Node3D:
 	var v := Node3D.new()
 	var wheel := CylinderMesh.new()
@@ -301,34 +412,116 @@ func _make_vehicle_visual(is_trike: bool) -> Node3D:
 	wheel.bottom_radius = 0.33
 	wheel.height = 0.12
 	if is_trike:
-		var cabin := BoxMesh.new()
-		cabin.size = Vector3(1.2, 1.3, 2.0)
-		_mesh(cabin, Color(0.15, 0.55, 0.85), Vector3(0, 1.0, 0.1), v)
-		var roof := BoxMesh.new()
-		roof.size = Vector3(1.3, 0.08, 2.2)
-		_mesh(roof, Color(0.9, 0.9, 0.9), Vector3(0, 1.7, 0.1), v)
-		for p in [Vector3(0, 0.33, -1.0), Vector3(-0.6, 0.33, 0.8), Vector3(0.6, 0.33, 0.8)]:
-			var w := _mesh(wheel, Color(0.05, 0.05, 0.05), p, v)
-			w.rotation_degrees = Vector3(0, 0, 90)
+		_build_trike(v, wheel)
 	else:
-		var body := BoxMesh.new()
-		body.size = Vector3(0.35, 0.45, 1.5)
-		_mesh(body, Color(0.85, 0.15, 0.12), Vector3(0, 0.7, 0), v)
-		var tank := BoxMesh.new()
-		tank.size = Vector3(0.4, 0.25, 0.5)
-		_mesh(tank, Color(0.1, 0.1, 0.1), Vector3(0, 0.95, -0.2), v)
-		for z in [-0.65, 0.65]:
-			var w := _mesh(wheel, Color(0.05, 0.05, 0.05), Vector3(0, 0.33, z), v)
-			w.rotation_degrees = Vector3(0, 0, 90)
-		var rider := CapsuleMesh.new()
-		rider.radius = 0.22
-		rider.height = 1.0
-		_mesh(rider, Color(0.15, 0.25, 0.6), Vector3(0, 1.35, 0.15), v)
-		var helmet := SphereMesh.new()
-		helmet.radius = 0.17
-		helmet.height = 0.34
-		_mesh(helmet, Color(0.95, 0.95, 0.95), Vector3(0, 1.95, 0.05), v)
+		_build_motorcycle(v, wheel)
 	return v
+
+
+func _limb(v: Node3D, a: Vector3, b: Vector3, r: float, c: Color) -> void:
+	# A capsule from point a to point b (arms, legs, forks).
+	var cap := CapsuleMesh.new()
+	cap.radius = r
+	cap.height = a.distance_to(b) + 2.0 * r
+	var mi := _mesh(cap, c, (a + b) / 2.0, v)
+	mi.basis = Basis(Quaternion(Vector3.UP, (b - a).normalized()))
+
+
+func _build_motorcycle(v: Node3D, wheel: CylinderMesh) -> void:
+	# Commuter motorbike with a rider in riding pose. Looks only: wheel positions, the
+	# crash body and everything sent to QNX are unchanged. Forward is -Z.
+	var red := Color(0.78, 0.13, 0.13)
+	var dark := Color(0.13, 0.13, 0.15)
+	var metal := Color(0.62, 0.64, 0.67)
+	var jacket := Color(0.15, 0.25, 0.6)
+	var trousers := Color(0.12, 0.12, 0.15)
+
+	var hub := CylinderMesh.new()                     # wheels: tyre, silver rim, hub
+	hub.top_radius = 0.22
+	hub.bottom_radius = 0.22
+	hub.height = 0.13
+	var cap := CylinderMesh.new()
+	cap.top_radius = 0.07
+	cap.bottom_radius = 0.07
+	cap.height = 0.15
+	for z in [-0.65, 0.65]:
+		var p := Vector3(0, 0.33, z)
+		for part in [[wheel, Color(0.06, 0.06, 0.07)], [hub, metal], [cap, dark]]:
+			var w := _mesh(part[0], part[1], p, v)
+			w.rotation_degrees = Vector3(0, 0, 90)
+
+	var engine := BoxMesh.new()
+	engine.size = Vector3(0.3, 0.32, 0.42)
+	_mesh(engine, Color(0.3, 0.31, 0.33), Vector3(0, 0.56, -0.02), v)
+	_limb(v, Vector3(0.17, 0.42, -0.05), Vector3(0.19, 0.5, 0.78), 0.045, metal)   # exhaust
+	_limb(v, Vector3(0, 0.62, -0.25), Vector3(0, 0.72, 0.5), 0.05, dark)          # frame spine
+
+	var tank := SphereMesh.new()                      # rounded fuel tank
+	tank.radius = 0.2
+	tank.height = 0.34
+	var tk := _mesh(tank, red, Vector3(0, 0.93, -0.22), v)
+	tk.scale = Vector3(1.0, 0.9, 1.5)
+	var cover := BoxMesh.new()                        # side covers under the seat
+	cover.size = Vector3(0.3, 0.24, 0.42)
+	_mesh(cover, red, Vector3(0, 0.78, 0.3), v)
+	var seat := BoxMesh.new()
+	seat.size = Vector3(0.3, 0.1, 0.62)
+	_mesh(seat, dark, Vector3(0, 0.95, 0.3), v)
+
+	var fender := BoxMesh.new()
+	fender.size = Vector3(0.16, 0.04, 0.45)
+	_mesh(fender, red, Vector3(0, 0.72, -0.65), v)
+	var rf := _mesh(fender, red, Vector3(0, 0.74, 0.62), v)
+	rf.rotation_degrees = Vector3(-12, 0, 0)
+
+	for fx in [-0.09, 0.09]:                          # forks, raked back to the bars
+		_limb(v, Vector3(fx, 0.33, -0.65), Vector3(fx, 1.12, -0.46), 0.03, metal)
+	_limb(v, Vector3(-0.32, 1.17, -0.45), Vector3(0.32, 1.17, -0.45), 0.025, dark)  # handlebar
+	var lamp := SphereMesh.new()
+	lamp.radius = 0.08
+	lamp.height = 0.16
+	_glow(_mesh(lamp, Color(1.0, 0.95, 0.8), Vector3(0, 1.02, -0.6), v), Color(1.0, 0.9, 0.65), 1.5)
+	var tail := BoxMesh.new()
+	tail.size = Vector3(0.12, 0.06, 0.03)
+	_glow(_mesh(tail, Color(0.8, 0.1, 0.1), Vector3(0, 0.88, 0.87), v), Color(0.9, 0.1, 0.1), 1.0)
+
+	# Rider: leaning forward, hands on the bars, feet on the pegs.
+	var torso := CapsuleMesh.new()
+	torso.radius = 0.2
+	torso.height = 0.8
+	var t := _mesh(torso, jacket, Vector3(0, 1.36, 0.2), v)
+	t.rotation_degrees = Vector3(-18, 0, 0)
+	for sx in [-1.0, 1.0]:
+		var shoulder := Vector3(0.2 * sx, 1.6, 0.08)
+		var hand := Vector3(0.3 * sx, 1.18, -0.45)
+		_limb(v, shoulder, hand, 0.06, jacket)
+		_limb(v, Vector3(0.14 * sx, 1.02, 0.3), Vector3(0.19 * sx, 0.9, -0.08), 0.08, trousers)   # thigh
+		_limb(v, Vector3(0.19 * sx, 0.9, -0.08), Vector3(0.2 * sx, 0.5, 0.04), 0.07, trousers)   # shin
+	var helmet := SphereMesh.new()
+	helmet.radius = 0.17
+	helmet.height = 0.34
+	_mesh(helmet, Color(0.95, 0.95, 0.95), Vector3(0, 1.9, 0.0), v)
+	var visor := BoxMesh.new()
+	visor.size = Vector3(0.22, 0.09, 0.05)
+	_mesh(visor, Color(0.08, 0.22, 0.26), Vector3(0, 1.92, -0.16), v)
+
+
+func _get_back_up() -> void:
+	# The rider picks the bike up and rides on: standing, on the road, 5 m back along the
+	# direction of travel from where it ended up. GPS carries on from here.
+	var here := _vehicle_pos()
+	var heading := 0.0 if cos(yaw) >= 0.0 else PI          # snap to the road's direction
+	var back := Vector3(sin(heading), 0, cos(heading)) * 5.0
+	var keep_lat := lat
+	var keep_lon := lon
+	_spawn_vehicle()
+	yaw = heading
+	pos = Vector3(clampf(here.x, -ROAD_W / 2.0 + 1.5, ROAD_W / 2.0 - 1.5), 0, here.z) + back
+	last_vehicle_pos = pos
+	lat = keep_lat
+	lon = keep_lon
+	bike.position = pos
+	bike.rotation = Vector3(0, yaw, 0)
 
 
 func _spawn_vehicle() -> void:
@@ -354,9 +547,10 @@ func _spawn_vehicle() -> void:
 	last_vehicle_pos = pos
 	mode = Mode.RIDE
 	bumps.clear()
-	for s in signs:                    # stand knocked-over signs back up
+	for s in signs:                    # stand knocked-over signs back up, solid again
 		s[1].quaternion = s[2]
 		s[3] = false
+		s[4].disabled = false
 	tag = TAG_NORMAL
 	tag_until_tick = 0
 	bike.position = pos
@@ -399,6 +593,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_B:
 			blind = not blind
 		KEY_R:
+			_get_back_up()
+		KEY_HOME:
 			_spawn_vehicle()
 		KEY_F2:
 			_toggle_recording()
@@ -442,8 +638,13 @@ func _check_signs() -> void:
 		var axis := Vector3.UP.cross(fwd).normalized()   # tip over in the direction of travel
 		var down: Quaternion = Quaternion(axis, deg_to_rad(80.0)) * s[1].quaternion
 		create_tween().tween_property(s[1], "quaternion", down, 0.35)
+		# The post stays solid for the impact, then goes soft so the falling sign
+		# doesn't shove the bike around.
+		var cs: CollisionShape3D = s[4]
+		get_tree().create_timer(0.2).timeout.connect(func(): cs.disabled = true)
 		if trike:
-			_start_collision(false)
+			# Stop on screen at the post's face; the reported speed (what QNX sees) is unchanged.
+			_start_collision(false, maxf(0.0, (post - pos).dot(fwd) - TRIKE_FRONT - 0.08))
 		else:
 			_start_crash()
 		return
@@ -614,16 +815,21 @@ func _step_crash(dt: float) -> Array:
 			spd, lean_deg]
 
 
-func _start_collision(spawn_barrier := true) -> void:
+func _start_collision(spawn_barrier := true, stop_at := INF) -> void:
+	# stop_at: how far the vehicle may still move on screen before it touches the
+	# obstacle. Only the picture stops there; the speed profile sent to QNX is the same.
 	if mode != Mode.RIDE or speed < 2.0:
 		return
 	mode = Mode.COLLISION
 	collision_t = 0
 	collision_v0 = speed
 	collision_ticks = rng.randi_range(8, 25)
+	collision_travel = 0.0
+	collision_stop = stop_at
 	_set_tag(TAG_FRONTAL, 1000000)
 	if spawn_barrier:                  # not when something real was hit (a sign post)
-		_spawn_barrier()
+		_spawn_barrier(TRIKE_BARRIER_AT)
+		collision_stop = TRIKE_BARRIER_AT - 0.3 - TRIKE_FRONT
 
 
 func _start_barrier_fall() -> void:
@@ -634,9 +840,9 @@ func _start_barrier_fall() -> void:
 	_start_crash()
 
 
-func _spawn_barrier() -> void:
-	# Orange block 1.4 m ahead. A StaticBody3D, so a crashing bike hits it instead of
-	# passing through; the upright e-trike stop never reaches it.
+func _spawn_barrier(ahead := 1.4) -> void:
+	# Orange block ahead of the vehicle. A StaticBody3D, so a crashing bike hits it
+	# instead of passing through; the upright e-trike stops at its face.
 	var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
 	var body := StaticBody3D.new()
 	var slick := PhysicsMaterial.new()           # no friction: a bike that hits it can still
@@ -653,7 +859,7 @@ func _spawn_barrier() -> void:
 	shape.size = bm.size
 	cs.shape = shape
 	body.add_child(cs)
-	body.position = pos + fwd * 1.4 + Vector3(0, 0.6, 0)
+	body.position = pos + fwd * ahead + Vector3(0, 0.6, 0)
 	body.rotation.y = yaw
 
 
@@ -662,7 +868,9 @@ func _step_collision(dt: float) -> Array:
 	collision_t += 1
 	speed = maxf(0.0, collision_v0 * (1.0 - float(collision_t) / float(collision_ticks)))
 	var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
-	pos += fwd * speed * dt
+	var step := minf(speed * dt, maxf(0.0, collision_stop - collision_travel))
+	collision_travel += step
+	pos += fwd * step                                   # on screen: never into the obstacle
 	var ax := (speed - prev_speed) / dt / G
 	var jolt := 0.0
 	var gy := 0.0
@@ -764,8 +972,9 @@ func _update_hud() -> void:
 		flags += "   BLIND"
 	if rec:
 		flags += "   REC"
+	var hint := "\n>> Press R to get back on the %s" % ("e-trike" if trike else "bike") if mode != Mode.RIDE else ""
 	hud.text = "RiderCore sim  |  %s  |  %s\n" % [vname, mode_s] \
 			+ "speed %5.1f km/h   lean %5.1f deg   event: %s\n" % [last_speed * 3.6, last_lean, event_s] \
 			+ "sending 100 Hz to %s   packets %d%s\n\n" % [dest, sent, flags] \
 			+ "W/S throttle/brake   A/D steer   C crash   X frontal collision\n" \
-			+ "T motorcycle/e-trike   B blind   F2 record   R reset"
+			+ "T motorcycle/e-trike   B blind   F2 record   R get back up   Home restart" + hint

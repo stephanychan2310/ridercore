@@ -1,4 +1,4 @@
-# Host tests for the pure-C core. From the repo root:
+# Host tests for the pure-C core and clusterd's web checks. From the repo root:
 #   mingw32-make -f tests/Makefile.host test   (Linux: make -f ...)
 
 CC      = gcc
@@ -7,10 +7,12 @@ ifeq ($(OS),Windows_NT)
   EXE   = .exe
   # MinGW has no ASan runtime; trap on undefined behaviour instead.
   SAN   = -fsanitize=undefined -fsanitize-trap=undefined
+  NETLIB = -lws2_32
 else
   PY    = python3
   EXE   =
   SAN   = -fsanitize=address,undefined -fno-omit-frame-pointer
+  NETLIB =
 endif
 
 WARN    = -Wall -Wextra -Werror -Wconversion -Wshadow -Wstrict-prototypes
@@ -19,25 +21,40 @@ LDLIBS  = -lm -lpthread
 
 CORE    = core/sha256.c core/hmac.c core/hashchain.c core/ring.c core/detector.c core/ecall.c
 TEST    = build/test_core$(EXE)
+WEBTEST = build/test_web$(EXE)
+WEB     = qnx/clusterd/webcheck.c
 DATA    = tests/data
 OUT     = tests/out
 VERIFY  = $(PY) tools/verify.py
 
-.PHONY: all test data crosscheck clean
+.PHONY: all test data crosscheck heldout clean
 
-all: $(TEST)
+all: $(TEST) $(WEBTEST)
 
 $(TEST): tests/test_core.c $(CORE) $(wildcard core/*.h) common/rider_proto.h
 	$(PY) -c "import os; os.makedirs('build', exist_ok=True)"
 	$(CC) $(CFLAGS) -o $@ tests/test_core.c $(CORE) $(LDLIBS)
 
+# clusterd's Host/header/file-name checks: the same webcheck.c that clusterd links on QNX.
+$(WEBTEST): tests/test_web.c $(WEB) qnx/clusterd/webcheck.h
+	$(PY) -c "import os; os.makedirs('build', exist_ok=True)"
+	$(CC) $(CFLAGS) -D_DEFAULT_SOURCE -Iqnx/clusterd -o $@ tests/test_web.c $(WEB) -lm $(NETLIB)
+
 data:
 	$(PY) tools/scenario_gen.py batch --out $(DATA) --per-scenario 30 --seed 42 --randomize
 	$(PY) -c "import os; os.makedirs('$(OUT)', exist_ok=True)"
 
-test: $(TEST) data
+test: $(TEST) $(WEBTEST) data
 	$(PY) -c "import os, subprocess, sys; sys.exit(subprocess.call([os.path.abspath(r'$(TEST)'), '$(DATA)', '$(OUT)']))"
+	$(PY) -c "import os, subprocess, sys; sys.exit(subprocess.call([os.path.abspath(r'$(WEBTEST)')]))"
 	$(MAKE) -f tests/Makefile.host crosscheck
+
+# Held-out check: 2,000 fresh rides from a seed never used for tuning (README, Detector results).
+HELDOUT = tests/heldout
+heldout: $(TEST)
+	$(PY) tools/scenario_gen.py batch --out $(HELDOUT)/data --per-scenario 250 --seed 20261202 --randomize
+	$(PY) -c "import os; os.makedirs('$(HELDOUT)/out', exist_ok=True)"
+	$(PY) -c "import os, subprocess, sys; sys.exit(subprocess.call([os.path.abspath(r'$(TEST)'), '$(HELDOUT)/data', '$(HELDOUT)/out']))"
 
 # Python (hashlib/hmac) must agree with our C SHA-256/HMAC chain, and catch all three attacks.
 crosscheck:
@@ -46,9 +63,9 @@ crosscheck:
 	$(VERIFY) check $(OUT)/tampered.rcl --test-key --expect-fail
 	$(VERIFY) forge $(OUT)/sample.rcl $(OUT)/forged.rcl --record 300 --field speed_mps --value 3.0 --forge-key-text attacker-guess
 	$(VERIFY) check $(OUT)/forged.rcl --test-key --expect-fail
-	$(VERIFY) forge $(OUT)/sample.rcl $(OUT)/stolen.rcl --record 300 --field speed_mps --value 3.0
+	$(VERIFY) forge $(OUT)/sample.rcl $(OUT)/stolen.rcl --record 300 --field speed_mps --value 3.0 --test-key
 	$(VERIFY) check $(OUT)/stolen.rcl --test-key --anchor-file $(OUT)/sample.head --expect-fail
 	@echo CROSSCHECK PASSED: Python agrees with C, and all three tamper attacks were caught.
 
 clean:
-	$(PY) -c "import shutil; [shutil.rmtree(p, ignore_errors=True) for p in ('build', '$(DATA)', '$(OUT)')]"
+	$(PY) -c "import shutil; [shutil.rmtree(p, ignore_errors=True) for p in ('build', '$(DATA)', '$(OUT)', '$(HELDOUT)')]"
